@@ -11,7 +11,7 @@ import android.widget.LinearLayout
 class MainActivity : Activity() {
     private lateinit var page: Page
     private val tabButtons = ArrayList<Button>()
-    private val tabNames = listOf("الصور", "المساعدات والكتابة", "الصوت", "الأخبار")
+    private val tabNames = listOf("الصور", "المساعدات والكتابة", "الصوت", "الأخبار", "الراديو والقنوات")
 
     private val imageTools = listOf(
         Pair("currency", "التعرف على العملات الورقية"),
@@ -26,7 +26,7 @@ class MainActivity : Activity() {
     )
 
     // أيقونة لكل تبويب (الصور، المساعدات والكتابة، الصوت، الأخبار)
-    private val tabIcons = listOf(R.drawable.tab_images, R.drawable.tab_help, R.drawable.tab_audio, R.drawable.tab_news)
+    private val tabIcons = listOf(R.drawable.tab_images, R.drawable.tab_help, R.drawable.tab_audio, R.drawable.tab_news, R.drawable.tab_radio)
 
     private val dailyTools = listOf(
         Pair("find", "ابحث عن شيء في المكان"),
@@ -120,7 +120,7 @@ class MainActivity : Activity() {
         } else if (i == 2) {
             page.section("الصوت")
             page.button("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
-        } else {
+        } else if (i == 3) {
             page.section("الأخبار (" + (NewsData.NAMES[NewsData.activeCountry(this)] ?: "") + ")")
             val secs = NewsSources.buildSections(NewsData.activeCountry(this))
             for (k in secs.indices) {
@@ -134,7 +134,17 @@ class MainActivity : Activity() {
             page.button("مساعدة: شرح قارئ الأخبار") {
                 startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
             }
+        } else {
+            page.section("الراديو والقنوات")
+            page.button("فتح الراديو والقنوات") { openRadio("masp") }
+            page.button("إذاعات ماسبيرو") { openRadio("masp") }
+            page.button("القنوات التلفزيونية (صوت فقط)") { openRadio("tv:all") }
+            page.button("المفضلة") { openRadio("fav") }
         }
+    }
+
+    private fun openRadio(section: String) {
+        startActivity(Intent(this, com.mostafa.smartvision.radio.RadioActivity::class.java).putExtra("section", section))
     }
 
     private fun openPdfReader() {
