@@ -41,3 +41,12 @@ android {
         checkReleaseBuilds = false
     }
 }
+
+dependencies {
+    // مشغّل الراديو والقنوات: ExoPlayer (يدعم HLS وOGG) وخدمة التشغيل في الخلفية
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
+    implementation("androidx.media3:media3-session:1.4.1")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+}
