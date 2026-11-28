@@ -1,0 +1,524 @@
+package com.mostafa.smartvision.radio
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Binder
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class RadioService : MediaSessionService() {
+
+    inner class LocalBinder : Binder() {
+        fun getService(): RadioService = this@RadioService
+    }
+
+    private val binder = LocalBinder()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var player: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+    private lateinit var store: RadioStore
+
+    private var playlist: List<RadioStation> = RadioCatalog.builtinStations
+    private var currentIndex: Int = 0
+    private var usingFallback: Boolean = false
+    private var reconnectAttempts: Int = 0
+    private var resolveJob: Job? = null
+    private var sleepRunnable: Runnable? = null
+    private var reconnectRunnable: Runnable? = null
+    private var lastPlayableUrl: String = ""
+
+    @Volatile private var recActive = false
+    private var recThread: Thread? = null
+
+    private val _playbackState = MutableStateFlow(PlaybackState())
+    val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        store = RadioStore(this)
+        createNotificationChannel()
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(BROWSER_UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+
+        val exo = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .apply {
+                // نعطّل مسار الفيديو تمامًا: القنوات التلفزيونية بتشتغل صوت فقط وبتوفّر نت
+                trackSelectionParameters = TrackSelectionParameters.Builder(this@RadioService)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .build()
+            }
+
+        exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                val station = playlist.getOrNull(currentIndex)
+                val title = station?.displayName().orEmpty()
+                when (state) {
+                    Player.STATE_BUFFERING -> if (station != null) {
+                        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "جاري الاتصال بـ $title...")
+                    }
+                    Player.STATE_READY -> if (station != null) {
+                        reconnectAttempts = 0
+                        store.clearDeadUrl(station.streamUrl)
+                        updateState(
+                            isPlaying = exo.playWhenReady,
+                            isPaused = !exo.playWhenReady,
+                            isBuffering = false,
+                            msg = if (exo.playWhenReady) "شغّال الآن: $title" else "إيقاف مؤقت: $title"
+                        )
+                        updateNotification(title, exo.playWhenReady)
+                    }
+                    Player.STATE_ENDED -> if (station != null) scheduleReconnect(station)
+                    Player.STATE_IDLE -> Unit
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                val station = playlist.getOrNull(currentIndex) ?: return
+                if (player?.playbackState != Player.STATE_READY) return
+                val title = station.displayName()
+                updateState(
+                    isPlaying = isPlaying,
+                    isPaused = !isPlaying,
+                    isBuffering = false,
+                    msg = if (isPlaying) "شغّال الآن: $title" else "متوقف مؤقتاً: $title"
+                )
+                updateNotification(title, isPlaying)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val station = playlist.getOrNull(currentIndex) ?: return
+                handleFailure(station)
+            }
+        })
+
+        player = exo
+        mediaSession = MediaSession.Builder(this, exo).build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    // إشعارنا الخاص هو المستخدم (فيه سابقة/تالية/إيقاف)، فنمنع إشعار Media3 الافتراضي عشان ميتكررش
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        // لا شيء
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        return if (intent?.action == ACTION_LOCAL_BIND) binder else super.onBind(intent)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_TOGGLE -> togglePlayPause()
+            ACTION_NEXT -> playNext()
+            ACTION_PREV -> playPrevious()
+            ACTION_STOP -> stopPlayback()
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    // ---------------- التشغيل ----------------
+
+    fun setQueueAndPlay(stations: List<RadioStation>, index: Int) {
+        if (stations.isEmpty()) return
+        playlist = stations
+        currentIndex = index.coerceIn(0, stations.lastIndex)
+        usingFallback = false
+        reconnectAttempts = 0
+        playStationInternal(playlist[currentIndex], useFallback = false)
+    }
+
+    private fun playStationInternal(station: RadioStation, useFallback: Boolean) {
+        resolveJob?.cancel()
+        cancelReconnect()
+        val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
+
+        store.setLastPlayedUrl(station.streamUrl)
+        updateState(
+            isPlaying = false,
+            isPaused = false,
+            isBuffering = true,
+            title = station.displayName(),
+            url = station.streamUrl,
+            msg = "جاري تجهيز البث لـ ${station.displayName()}..."
+        )
+        startForegroundNotification(station.displayName(), isPlaying = true)
+
+        resolveJob = serviceScope.launch {
+            val resolved = MasperoStreamResolver.resolvePlayableUrl(rawUrl)
+            resolved.onSuccess { playableUrl ->
+                val exo = player ?: return@onSuccess
+                lastPlayableUrl = playableUrl
+                val item = MediaItem.Builder()
+                    .setUri(playableUrl)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(station.displayName())
+                            .setArtist("Smart Vision Assistant")
+                            .build()
+                    )
+                    .build()
+                exo.setMediaItem(item)
+                exo.prepare()
+                exo.playWhenReady = true
+            }.onFailure {
+                if (!useFallback && !station.fallbackUrl.isNullOrBlank() && station.fallbackUrl != station.streamUrl) {
+                    usingFallback = true
+                    updateState(isBuffering = true, msg = "بجرب الرابط البديل لـ ${station.displayName()}...")
+                    playStationInternal(station, useFallback = true)
+                } else {
+                    scheduleReconnect(station)
+                }
+            }
+        }
+    }
+
+    private fun handleFailure(station: RadioStation) {
+        if (!usingFallback && !station.fallbackUrl.isNullOrBlank() && station.fallbackUrl != station.streamUrl) {
+            usingFallback = true
+            updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "بجرب الرابط البديل لـ ${station.displayName()}...")
+            playStationInternal(station, useFallback = true)
+        } else {
+            scheduleReconnect(station)
+        }
+    }
+
+    private fun scheduleReconnect(station: RadioStation) {
+        cancelReconnect()
+        if (reconnectAttempts >= MAX_RECONNECTS) {
+            store.markDeadUrl(station.streamUrl)
+            updateState(
+                isPlaying = false, isPaused = false, isBuffering = false,
+                msg = "البث توقف بعد عدة محاولات. المحطة اتعلّمت إنها لا تعمل حاليًا. اضغط تشغيل لإعادة المحاولة"
+            )
+            return
+        }
+        reconnectAttempts += 1
+        val delays = longArrayOf(2000L, 3000L, 5000L, 8000L, 12000L, 15000L)
+        val delayMs = delays[(reconnectAttempts - 1).coerceIn(0, delays.lastIndex)]
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "البث انقطع، جاري إعادة الاتصال ($reconnectAttempts)...")
+        val r = Runnable {
+            reconnectRunnable = null
+            if (playlist.getOrNull(currentIndex)?.id == station.id) {
+                usingFallback = false
+                playStationInternal(station, useFallback = false)
+            }
+        }
+        reconnectRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelReconnect() {
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
+    fun togglePlayPause() {
+        val exo = player ?: return
+        if (exo.isPlaying) {
+            exo.pause()
+        } else if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) {
+            reconnectAttempts = 0
+            playlist.getOrNull(currentIndex)?.let { playStationInternal(it, usingFallback) }
+        } else {
+            exo.play()
+        }
+    }
+
+    fun playNext() {
+        if (playlist.isEmpty()) return
+        currentIndex = (currentIndex + 1) % playlist.size
+        usingFallback = false
+        reconnectAttempts = 0
+        playStationInternal(playlist[currentIndex], useFallback = false)
+    }
+
+    fun playPrevious() {
+        if (playlist.isEmpty()) return
+        currentIndex = if (currentIndex - 1 < 0) playlist.lastIndex else currentIndex - 1
+        usingFallback = false
+        reconnectAttempts = 0
+        playStationInternal(playlist[currentIndex], useFallback = false)
+    }
+
+    fun stopPlayback() {
+        resolveJob?.cancel()
+        cancelReconnect()
+        recActive = false
+        player?.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        updateState(isPlaying = false, isPaused = false, isBuffering = false, isRecording = false, msg = "تم إيقاف الراديو")
+    }
+
+    fun setSleepTimer(minutes: Int) {
+        sleepRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepRunnable = null
+        store.setSleepTimerMinutes(minutes)
+        if (minutes <= 0) {
+            updateState(msg = "تم إلغاء مؤقت النوم")
+            return
+        }
+        val r = Runnable {
+            stopPlayback()
+            updateState(msg = "انتهى مؤقت النوم وتوقف البث")
+        }
+        sleepRunnable = r
+        mainHandler.postDelayed(r, minutes * 60_000L)
+        updateState(msg = "سيتوقف البث تلقائياً بعد $minutes دقيقة")
+    }
+
+    // ---------------- التسجيل ----------------
+
+    fun toggleRecording() {
+        if (recActive) stopRecording() else startRecording()
+    }
+
+    private fun stopRecording() {
+        recActive = false
+    }
+
+    private fun startRecording() {
+        val station = playlist.getOrNull(currentIndex)
+        val url = lastPlayableUrl
+        if (station == null || url.isBlank() || player?.isPlaying != true) {
+            updateState(msg = "شغّل محطة الأول وبعدين ابدأ التسجيل")
+            return
+        }
+        val low = url.lowercase()
+        if (low.contains(".m3u8")) {
+            updateState(msg = "التسجيل غير متاح للقنوات والبث المجزّأ (m3u8). متاح للإذاعات ذات البث المباشر المستمر")
+            return
+        }
+        recActive = true
+        updateState(isRecording = true, msg = "بدأ التسجيل: ${station.displayName()}")
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val baseName = station.displayName().replace(Regex("[^\\p{L}\\p{N}]+"), "_").trim('_').take(40).ifBlank { "radio" } + "_" + stamp
+
+        recThread = Thread {
+            var total = 0L
+            var error: String? = null
+            var savedAs = ""
+            try {
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 20_000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", BROWSER_UA)
+                conn.setRequestProperty("Icy-MetaData", "0")
+                val ctype = (conn.contentType ?: "").lowercase()
+                val ext: String
+                val mime: String
+                when {
+                    ctype.contains("ogg") || low.contains(".ogg") -> { ext = "ogg"; mime = "audio/ogg" }
+                    ctype.contains("aac") || low.contains(".aac") -> { ext = "aac"; mime = "audio/aac" }
+                    else -> { ext = "mp3"; mime = "audio/mpeg" }
+                }
+                savedAs = "$baseName.$ext"
+                val sink = openRecordingSink(savedAs, mime)
+                try {
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(8192)
+                        while (recActive) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            sink.out.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                } finally {
+                    runCatching { sink.out.flush(); sink.out.close() }
+                    sink.finish()
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "خطأ في الاتصال"
+            }
+            recActive = false
+            val mb = String.format(Locale.US, "%.1f", total / 1048576.0)
+            mainHandler.post {
+                updateState(
+                    isRecording = false,
+                    msg = if (total > 0) "تم حفظ التسجيل ($mb ميجابايت) في مجلد Music/RadioRecordings باسم $savedAs"
+                    else "فشل التسجيل: ${error ?: "مفيش بيانات وصلت"}"
+                )
+            }
+        }.also { it.start() }
+    }
+
+    private class Sink(val out: OutputStream, val finish: () -> Unit)
+
+    private fun openRecordingSink(fileName: String, mime: String): Sink {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Music/RadioRecordings")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("تعذر إنشاء ملف التسجيل")
+            val out = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("تعذر فتح ملف التسجيل")
+            return Sink(out) {
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                runCatching { contentResolver.update(uri, done, null, null) }
+            }
+        }
+        val dir = File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "RadioRecordings").apply { mkdirs() }
+        return Sink(File(dir, fileName).outputStream()) { }
+    }
+
+    // ---------------- الحالة والإشعار ----------------
+
+    private fun updateState(
+        isPlaying: Boolean = _playbackState.value.isPlaying,
+        isPaused: Boolean = _playbackState.value.isPaused,
+        isBuffering: Boolean = _playbackState.value.isBuffering,
+        isRecording: Boolean = _playbackState.value.isRecording,
+        title: String = _playbackState.value.currentTitle,
+        url: String = _playbackState.value.currentUrl,
+        msg: String = _playbackState.value.statusMessage
+    ) {
+        _playbackState.value = PlaybackState(
+            isPlaying = isPlaying,
+            isPaused = isPaused,
+            isBuffering = isBuffering,
+            isRecording = isRecording,
+            currentTitle = title,
+            currentUrl = url,
+            statusMessage = msg
+        )
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(CHANNEL_ID, "تشغيل الإذاعات والقنوات", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "إشعار التحكم في تشغيل الراديو في الخلفية"
+            }
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
+        }
+    }
+
+    private fun startForegroundNotification(stationTitle: String, isPlaying: Boolean) {
+        runCatching {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID, buildNotification(stationTitle, isPlaying),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        }
+    }
+
+    private fun updateNotification(stationTitle: String, isPlaying: Boolean) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(stationTitle, isPlaying))
+    }
+
+    private fun buildNotification(stationTitle: String, isPlaying: Boolean) =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(stationTitle.ifBlank { "الراديو والقنوات" })
+            .setContentText(if (isPlaying) "يعمل في الخلفية (صوت فقط)" else "متوقف مؤقتاً")
+            .setContentIntent(openAppIntent())
+            .setOngoing(isPlaying)
+            .setOnlyAlertOnce(true)
+            .addAction(android.R.drawable.ic_media_previous, "السابقة", servicePendingIntent(ACTION_PREV, 1))
+            .addAction(
+                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                servicePendingIntent(ACTION_TOGGLE, 2)
+            )
+            .addAction(android.R.drawable.ic_media_next, "التالية", servicePendingIntent(ACTION_NEXT, 3))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", servicePendingIntent(ACTION_STOP, 4))
+            .build()
+
+    private fun openAppIntent(): PendingIntent {
+        val i = Intent(this, RadioActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun servicePendingIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, RadioService::class.java).apply { this.action = action }
+        return PendingIntent.getService(this, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    override fun onDestroy() {
+        recActive = false
+        sleepRunnable?.let { mainHandler.removeCallbacks(it) }
+        cancelReconnect()
+        serviceScope.cancel()
+        mediaSession?.release()
+        player?.release()
+        mediaSession = null
+        player = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "smart_vision_radio_channel"
+        const val NOTIFICATION_ID = 4076
+        const val MAX_RECONNECTS = 15
+        const val ACTION_LOCAL_BIND = "com.mostafa.smartvision.radio.LOCAL_BIND"
+        const val ACTION_TOGGLE = "com.mostafa.smartvision.radio.ACTION_TOGGLE"
+        const val ACTION_NEXT = "com.mostafa.smartvision.radio.ACTION_NEXT"
+        const val ACTION_PREV = "com.mostafa.smartvision.radio.ACTION_PREV"
+        const val ACTION_STOP = "com.mostafa.smartvision.radio.ACTION_STOP"
+        private const val BROWSER_UA =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
+    }
+}
