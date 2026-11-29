@@ -26,6 +26,7 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -93,8 +94,24 @@ class RadioService : MediaSessionService() {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
 
+        // سيرفرات الجزيرة (getaj.net) بترفض أي طلب مش جاي من موقع الجزيرة، فبنضيف Referer وOrigin ليها بس
+        val upstream = DefaultDataSource.Factory(this, http)
+        val withHeaders = ResolvingDataSource.Factory(
+            upstream,
+            ResolvingDataSource.Resolver { spec ->
+                val host = spec.uri.host.orEmpty()
+                if (host.endsWith("getaj.net")) {
+                    spec.withAdditionalHeaders(
+                        mapOf("Referer" to "https://www.aljazeera.net/", "Origin" to "https://www.aljazeera.net")
+                    )
+                } else {
+                    spec
+                }
+            }
+        )
+
         val exo = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(withHeaders))
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -199,6 +216,7 @@ class RadioService : MediaSessionService() {
     private fun playStationInternal(station: RadioStation, useFallback: Boolean) {
         resolveJob?.cancel()
         cancelReconnect()
+        player?.stop()
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
 
         store.setLastPlayedUrl(station.streamUrl)
@@ -215,7 +233,7 @@ class RadioService : MediaSessionService() {
         startForegroundNotification(station.displayName(), isPlaying = true)
 
         resolveJob = serviceScope.launch {
-            val resolved = MasperoStreamResolver.resolvePlayableUrl(rawUrl)
+            val resolved = MasperoStreamResolver.resolvePlayableUrl(rawUrl, applicationContext)
             resolved.onSuccess { playableUrl ->
                 val exo = player ?: return@onSuccess
                 lastPlayableUrl = playableUrl
@@ -237,7 +255,7 @@ class RadioService : MediaSessionService() {
                     updateState(isBuffering = true, msg = "بجرب الرابط البديل لـ ${station.displayName()}...")
                     playStationInternal(station, useFallback = true)
                 } else {
-                    scheduleReconnect(station)
+                    scheduleReconnect(station, it.message?.take(100))
                 }
             }
         }
@@ -253,7 +271,7 @@ class RadioService : MediaSessionService() {
         }
     }
 
-    private fun scheduleReconnect(station: RadioStation) {
+    private fun scheduleReconnect(station: RadioStation, reason: String? = null) {
         cancelReconnect()
         if (reconnectAttempts >= MAX_RECONNECTS) {
             store.markDeadUrl(station.streamUrl)
@@ -266,7 +284,7 @@ class RadioService : MediaSessionService() {
         reconnectAttempts += 1
         val delays = longArrayOf(2000L, 3000L, 5000L, 8000L, 12000L, 15000L)
         val delayMs = delays[(reconnectAttempts - 1).coerceIn(0, delays.lastIndex)]
-        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "البث انقطع، جاري إعادة الاتصال ($reconnectAttempts)...")
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = (if (reason != null) "تعذر فتح البث: $reason. " else "البث انقطع، ") + "جاري إعادة الاتصال ($reconnectAttempts)...")
         val r = Runnable {
             reconnectRunnable = null
             if (playlist.getOrNull(currentIndex)?.id == station.id) {

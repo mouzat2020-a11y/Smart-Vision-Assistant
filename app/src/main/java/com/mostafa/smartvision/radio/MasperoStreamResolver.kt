@@ -1,7 +1,13 @@
 package com.mostafa.smartvision.radio
 
+import android.content.Context
+import android.webkit.WebView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONTokener
+import kotlin.coroutines.resume
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -35,7 +41,7 @@ object MasperoStreamResolver {
         return l.contains("youtube.com/") || l.contains("youtu.be/")
     }
 
-    suspend fun resolvePlayableUrl(url: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun resolvePlayableUrl(url: String, ctx: Context? = null): Result<String> = withContext(Dispatchers.IO) {
         if (isExperimentalYoutube(url)) {
             return@withContext runCatching {
                 val html = cleanHtml(httpGet(url, referer = null))
@@ -64,7 +70,14 @@ object MasperoStreamResolver {
                 }
             }
 
-            val html = cleanHtml(httpGet(url, referer = null))
+            // 1) محاولة سريعة: تحميل الصفحة وقراءة الرابط منها
+            var staticErr = ""
+            val html = try {
+                cleanHtml(httpGet(url, referer = null))
+            } catch (e: Exception) {
+                staticErr = e.message ?: "خطأ في تحميل الصفحة"
+                ""
+            }
             val dmId = extractDailymotionIdFromHtml(html)
             if (dmId != null) {
                 savedDailymotionIds[url] = dmId
@@ -73,11 +86,85 @@ object MasperoStreamResolver {
                 resolvedCache[url] = CachedLink(dmUrl, now)
                 return@runCatching dmUrl
             }
-
             val directStream = extractDirectMediaFromHtml(html, url)
-                ?: throw IllegalStateException("لم يتم العثور على رابط بث مباشر داخل الصفحة")
-            resolvedCache[url] = CachedLink(directStream, now)
-            directStream
+            if (directStream != null) {
+                resolvedCache[url] = CachedLink(directStream, now)
+                return@runCatching directStream
+            }
+
+            // 2) لو الصفحة بتبني الرابط بالجافاسكريبت: نفتحها في متصفح داخلي ونقرأ منها (زي إضافة الـ Lua)
+            if (ctx != null) {
+                val found = webViewHtml(ctx, url) { h ->
+                    val id = extractDailymotionIdFromHtml(h)
+                    if (id != null) "DM:$id" else extractDirectMediaFromHtml(h, url)?.let { "URL:$it" }
+                }
+                if (found != null) {
+                    if (found.startsWith("DM:")) {
+                        val id = found.substring(3)
+                        savedDailymotionIds[url] = id
+                        val dmUrl = fetchDailymotionHls(id, url)
+                            ?: throw IllegalStateException("تعذر استخراج رابط HLS من Dailymotion ($id)")
+                        resolvedCache[url] = CachedLink(dmUrl, now)
+                        return@runCatching dmUrl
+                    }
+                    val direct = found.substring(4)
+                    resolvedCache[url] = CachedLink(direct, now)
+                    return@runCatching direct
+                }
+            }
+            throw IllegalStateException(
+                "ما لقيتش رابط بث في صفحة المحطة" + (if (staticErr.isNotEmpty()) " ($staticErr)" else "")
+            )
+        }
+    }
+
+    // ---------- متصفح داخلي: بيفتح الصفحة ويقرا الـ HTML بعد ما الجافاسكريبت يشتغل ----------
+    private suspend fun webViewHtml(ctx: Context, url: String, accept: (String) -> String?): String? =
+        runCatching {
+            withContext(Dispatchers.Main) {
+                val view = WebView(ctx.applicationContext)
+                try {
+                    val st = view.settings
+                    st.javaScriptEnabled = true
+                    st.domStorageEnabled = true
+                    st.loadsImagesAutomatically = false
+                    st.blockNetworkImage = true
+                    st.userAgentString = BROWSER_UA
+                    view.loadUrl(url)
+                    var result: String? = null
+                    for (i in 0 until 22) {
+                        delay(if (i == 0) 1500L else 1000L)
+                        val h = evalOuterHtml(view)
+                        if (h != null) {
+                            val r = accept(cleanHtml(h))
+                            if (r != null) {
+                                result = r
+                                break
+                            }
+                        }
+                    }
+                    result
+                } finally {
+                    runCatching {
+                        view.stopLoading()
+                        view.destroy()
+                    }
+                }
+            }
+        }.getOrNull()
+
+    private suspend fun evalOuterHtml(view: WebView): String? = suspendCancellableCoroutine { cont ->
+        try {
+            view.evaluateJavascript("document.documentElement.outerHTML") { v ->
+                val text = try {
+                    JSONTokener(v).nextValue() as? String
+                } catch (e: Exception) {
+                    null
+                }
+                if (cont.isActive) cont.resume(text)
+            }
+        } catch (e: Exception) {
+            if (cont.isActive) cont.resume(null)
         }
     }
 
@@ -113,54 +200,39 @@ object MasperoStreamResolver {
     private fun extractDirectMediaFromHtml(html: String, pageUrl: String): String? {
         val urlRegex = Regex("""https?://[^\s"'<>\\]+""")
         for (match in urlRegex.findAll(html)) {
-            val candidate = match.value
-            val low = candidate.lowercase()
+            val low = match.value.lowercase()
             if (low.contains(".m3u8") || low.contains(".mp3") || low.contains(".aac")) {
-                return candidate
+                return match.value
+            }
+        }
+        if (pageUrl.contains("radiomasr.net", ignoreCase = true)) {
+            for (match in urlRegex.findAll(html)) {
+                val low = match.value.lowercase()
+                if (low.contains("radio.co") || low.contains("radiojar")) return match.value
             }
         }
         if (pageUrl.contains("fastcast4u.com", ignoreCase = true)) {
+            val assetWords = listOf(".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff")
+            val siteWords = listOf("google", "facebook", "twitter", "gstatic", "cloudflare", "jsdelivr")
+            val portHost = Regex("\\.fastcast4u\\.com:\\d+")
+            val portPath = Regex(":\\d{4}/")
             for (match in urlRegex.findAll(html)) {
-                val candidate = match.value
-                val low = candidate.lowercase()
-                val isAsset = low.endsWith(".js") || low.endsWith(".css") || low.endsWith(".png") ||
-                    low.endsWith(".jpg") || low.endsWith(".svg") || low.contains("google") ||
-                    low.contains("cloudflare") || low.contains("/player/")
-                if (!isAsset && (low.contains("/proxy/") || low.contains("/stream") || low.contains("/listen") || low.contains("/live"))) {
-                    return candidate
+                val low = match.value.lowercase()
+                if (assetWords.any { low.contains(it) } || siteWords.any { low.contains(it) }) continue
+                if (low.contains("/player/")) continue
+                if (low.contains("/proxy/") || low.contains("/stream") || low.contains("/listen") ||
+                    low.contains("/live") || low.contains("/;") || portHost.containsMatchIn(low) ||
+                    portPath.containsMatchIn(low) || low.contains("radio.co") || low.contains("radiojar") ||
+                    low.contains("zeno.fm")
+                ) {
+                    return match.value
                 }
             }
-        }
-        return null
-    }
-
-    private fun fetchDailymotionHls(videoId: String, pageUrl: String): String? {
-        val base = "https://www.dailymotion.com/player/metadata/video/$videoId"
-        val cleanPage = pageUrl.substringBefore("?")
-        val encodedPage = URLEncoder.encode(cleanPage, "UTF-8")
-        val attempts = mutableListOf<Pair<String, String?>>()
-
-        if (pageUrl.contains("radiomasr.net", ignoreCase = true)) {
-            attempts.add("$base?embedder=$encodedPage" to "https://www.radiomasr.net/")
-            attempts.add("$base?embedder=${URLEncoder.encode("https://www.radiomasr.net/live-stream", "UTF-8")}&locale=ar" to "https://www.radiomasr.net/")
-        }
-        attempts.add("$base?embedder=$encodedPage" to "https://www.maspero.eg/")
-        attempts.add("$base?embedder=${URLEncoder.encode("https://www.maspero.eg/", "UTF-8")}&locale=ar" to "https://www.maspero.eg/")
-        attempts.add(base to null)
-        attempts.add("$base?locale=ar&app=com.dailymotion.neon" to null)
-
-        val autoRegex = Regex(""""auto"\s*:\s*\[\s*\{[^}]*"url"\s*:\s*"([^"]+)"""")
-        val anyUrlRegex = Regex(""""url"\s*:\s*"([^"]+)"""")
-
-        for ((metaUrl, ref) in attempts) {
-            val raw = runCatching { httpGet(metaUrl, ref) }.getOrNull() ?: continue
-            val cleaned = cleanHtml(raw)
-            val autoMatch = autoRegex.find(cleaned)?.groupValues?.getOrNull(1)
-            if (!autoMatch.isNullOrBlank()) return autoMatch
-
-            for (m in anyUrlRegex.findAll(cleaned)) {
-                val u = m.groupValues[1]
-                if (u.contains("m3u8", ignoreCase = true)) return u
+            val relRegex = Regex("[\"']([^\"'<>\\s]*/proxy/[^\"'<>\\s]*)[\"']")
+            for (match in relRegex.findAll(html)) {
+                val rel = match.groupValues[1]
+                if (rel.startsWith("//")) return "https:$rel"
+                if (rel.startsWith("http")) return rel
             }
         }
         return null

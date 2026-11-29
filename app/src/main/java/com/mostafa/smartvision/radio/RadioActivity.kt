@@ -97,7 +97,12 @@ class RadioActivity : Activity() {
 
     private fun openFromIntent(i: Intent?) {
         val key = i?.getStringExtra("section") ?: "masp"
-        openSection(key, titleFor(key))
+        if (key == "menu:arabic") {
+            openSection("masp", titleFor("masp"))
+            chooseArabicMenu()
+        } else {
+            openSection(key, titleFor(key))
+        }
     }
 
     private fun titleFor(key: String): String = when {

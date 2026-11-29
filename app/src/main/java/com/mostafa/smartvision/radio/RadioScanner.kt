@@ -20,7 +20,9 @@ object RadioScanner {
 
     private suspend fun check(url: String): Boolean {
         if (MasperoStreamResolver.isPageUrl(url) || MasperoStreamResolver.isExperimentalYoutube(url)) {
-            return MasperoStreamResolver.resolvePlayableUrl(url).isSuccess
+            if (MasperoStreamResolver.resolvePlayableUrl(url).isSuccess) return true
+            // مشغّلات fastcast بتحتاج متصفح داخلي وقت التشغيل الفعلي، فهنا بنكتفي بإن الصفحة بترد
+            return url.contains("fastcast4u.com", ignoreCase = true) && withContext(Dispatchers.IO) { probe(url) }
         }
         return withContext(Dispatchers.IO) { probe(url) }
     }
