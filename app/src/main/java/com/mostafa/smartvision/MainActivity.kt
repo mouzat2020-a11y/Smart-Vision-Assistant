@@ -89,6 +89,7 @@ class MainActivity : Activity() {
     private fun showTab(i: Int) {
         // نغمة إخبارية لما ننتقل لتبويب الأخبار (مش كل مرة بنضغط عليه وإحنا فيه)
         if (i == 3 && curTab != 3) NewsJingle.play()
+        if (i == 4 && curTab != 4) RadioJingle.play()
         curTab = i
         for (k in tabButtons.indices) {
             val sel = (k == i)
