@@ -238,6 +238,38 @@ object MasperoStreamResolver {
         return null
     }
 
+    private fun fetchDailymotionHls(videoId: String, pageUrl: String): String? {
+        val base = "https://www.dailymotion.com/player/metadata/video/$videoId"
+        val cleanPage = pageUrl.substringBefore("?")
+        val encodedPage = URLEncoder.encode(cleanPage, "UTF-8")
+        val attempts = mutableListOf<Pair<String, String?>>()
+
+        if (pageUrl.contains("radiomasr.net", ignoreCase = true)) {
+            attempts.add("$base?embedder=$encodedPage" to "https://www.radiomasr.net/")
+            attempts.add("$base?embedder=${URLEncoder.encode("https://www.radiomasr.net/live-stream", "UTF-8")}&locale=ar" to "https://www.radiomasr.net/")
+        }
+        attempts.add("$base?embedder=$encodedPage" to "https://www.maspero.eg/")
+        attempts.add("$base?embedder=${URLEncoder.encode("https://www.maspero.eg/", "UTF-8")}&locale=ar" to "https://www.maspero.eg/")
+        attempts.add(base to null)
+        attempts.add("$base?locale=ar&app=com.dailymotion.neon" to null)
+
+        val autoRegex = Regex(""""auto"\s*:\s*\[\s*\{[^}]*"url"\s*:\s*"([^"]+)"""")
+        val anyUrlRegex = Regex(""""url"\s*:\s*"([^"]+)"""")
+
+        for ((metaUrl, ref) in attempts) {
+            val raw = runCatching { httpGet(metaUrl, ref) }.getOrNull() ?: continue
+            val cleaned = cleanHtml(raw)
+            val autoMatch = autoRegex.find(cleaned)?.groupValues?.getOrNull(1)
+            if (!autoMatch.isNullOrBlank()) return autoMatch
+
+            for (m in anyUrlRegex.findAll(cleaned)) {
+                val u = m.groupValues[1]
+                if (u.contains("m3u8", ignoreCase = true)) return u
+            }
+        }
+        return null
+    }
+
     private fun httpGet(targetUrl: String, referer: String?): String {
         val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 12_000
