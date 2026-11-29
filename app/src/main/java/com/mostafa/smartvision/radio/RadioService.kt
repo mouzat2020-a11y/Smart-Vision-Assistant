@@ -20,7 +20,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import com.mostafa.smartvision.RadioJingle
 import java.io.ByteArrayInputStream
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -236,7 +235,6 @@ class RadioService : MediaSessionService() {
     private fun playStationInternal(station: RadioStation, useFallback: Boolean) {
         resolveJob?.cancel()
         cancelReconnect()
-        RadioJingle.stop()
         player?.stop()
         stopWeb()
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
