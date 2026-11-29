@@ -392,7 +392,17 @@ class RadioActivity : Activity() {
         return out.filterNot { hidden.contains(it.streamUrl) }.map { it.copy(customName = custom[it.streamUrl]) }
     }
 
-    private fun baseList(): List<RadioStation> = listFor(sectionKey)
+    private fun baseList(): List<RadioStation> = applyOrder(sectionKey, listFor(sectionKey))
+
+    // الترتيب اللي المستخدم عمله بالنقل لأعلى وأسفل، والباقي بعده بنفس ترتيبه الأصلي
+    private fun applyOrder(key: String, list: List<RadioStation>): List<RadioStation> {
+        val order = store.getOrder(key)
+        if (order.isEmpty()) return list
+        val pos = HashMap<String, Int>()
+        order.forEachIndexed { i, u -> pos[u] = i }
+        val parts = list.partition { pos.containsKey(it.streamUrl) }
+        return parts.first.sortedBy { pos[it.streamUrl] ?: 0 } + parts.second
+    }
 
     private fun listFor(key: String): List<RadioStation> {
         val hidden = store.getHiddenUrls()
@@ -576,40 +586,148 @@ class RadioActivity : Activity() {
         btnFavCurrent.text = if (st != null && store.isFavorite(st.streamUrl)) "إزالة من المفضلة" else "إضافة للمفضلة"
     }
 
+    // كل خيارات الضغط المطول على المحطة (منقولة من إضافة الـ Lua)
     private fun showStationOptionsDialog(station: RadioStation) {
-        val isFav = store.isFavorite(station.streamUrl)
         val items = ArrayList<String>()
-        items.add("تشغيل المحطة")
-        items.add(if (isFav) "إزالة من المفضلة" else "إضافة إلى المفضلة")
-        items.add("إعادة تسمية المحطة")
-        items.add("إخفاء المحطة من القائمة")
-        if (station.isUserAdded) items.add("حذف المحطة نهائيًا")
-        AlertDialog.Builder(this)
-            .setTitle(station.displayName())
-            .setItems(items.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> {
-                        val idx = displayed.indexOfFirst { it.streamUrl == station.streamUrl }
-                        if (idx >= 0) radioService?.setQueueAndPlay(displayed, idx)
-                    }
-                    1 -> {
-                        val added = store.toggleFavorite(station)
-                        status(if (added) "تمت الإضافة للمفضلة" else "تمت الإزالة من المفضلة")
-                        updateFavoriteLabel()
-                        showList(announce = false)
-                    }
-                    2 -> showRenameDialog(station)
-                    3 -> {
-                        store.hideUrl(station.streamUrl)
-                        status("تم إخفاء ${station.displayName()}. تقدر تسترجعها من زر المزيد")
-                        showList(announce = false)
-                    }
-                    4 -> {
-                        store.removeUserStation(station.streamUrl)
-                        status("تم حذف المحطة")
-                        showList(announce = false)
-                    }
+        val acts = ArrayList<() -> Unit>()
+        fun add(label: String, fn: () -> Unit) {
+            items.add(label)
+            acts.add(fn)
+        }
+        val name = station.displayName()
+        val isFav = store.isFavorite(station.streamUrl)
+        val canOrder = searchInput.text.isNullOrBlank()
+        val baseIdx = baseList().indexOfFirst { it.streamUrl == station.streamUrl }
+        val total = baseList().size
+
+        add("تشغيل") {
+            val idx = displayed.indexOfFirst { it.streamUrl == station.streamUrl }
+            if (idx >= 0) radioService?.setQueueAndPlay(displayed, idx) else radioService?.setQueueAndPlay(listOf(station), 0)
+        }
+        add(if (isFav) "إزالة من المفضلة" else "إضافة إلى المفضلة") {
+            val added = store.toggleFavorite(station)
+            status(if (added) "اتضافت للمفضلة: $name" else "اتشالت من المفضلة: $name")
+            updateFavoriteLabel()
+            showList(announce = false)
+        }
+        if (canOrder && baseIdx >= 0) {
+            add("نقل لأعلى") { moveStation(station, baseIdx - 1) }
+            add("نقل لأسفل") { moveStation(station, baseIdx + 1) }
+            add("نقل إلى أول القائمة") { moveStation(station, 0) }
+            add("نقل إلى آخر القائمة") { moveStation(station, total - 1) }
+            add("نقل إلى رقم معيّن") { askPositionDialog(station, total) }
+        }
+        add("إعادة تسمية المحطة") { showRenameDialog(station) }
+        if (store.getCustomNames().containsKey(station.streamUrl)) {
+            add("إرجاع الاسم الأصلي") {
+                store.setCustomName(station.streamUrl, null)
+                status("رجع الاسم الأصلي: " + station.name)
+                showList(announce = false)
+            }
+        }
+        if (sectionKey != "fav") {
+            add("إخفاء المحطة من القوائم") {
+                store.hideUrl(station.streamUrl)
+                status("اتخفت: $name. بترجّعها من خيارات أخرى ثم إرجاع المحطات المخفية")
+                showList(announce = false)
+            }
+        }
+        if (station.isUserAdded) {
+            add("حذف المحطة نهائيًا") {
+                confirmDialog("تأكيد حذف $name", "نعم، احذفها") {
+                    store.removeUserStation(station.streamUrl)
+                    store.setCustomName(station.streamUrl, null)
+                    if (store.isFavorite(station.streamUrl)) store.toggleFavorite(station)
+                    status("اتحذفت: $name")
+                    showList(announce = false)
                 }
+            }
+        } else {
+            add("حذف المحطة (مش شغّالة)") {
+                confirmDialog("تأكيد حذف $name", "نعم، احذفها") {
+                    store.hideUrl(station.streamUrl)
+                    if (store.isFavorite(station.streamUrl)) store.toggleFavorite(station)
+                    status("اتحذفت: $name. لو حبيت ترجعها: خيارات أخرى ثم إرجاع المحطات المخفية")
+                    showList(announce = false)
+                }
+            }
+        }
+        add("معلومات المحطة") {
+            val parts = ArrayList<String>()
+            parts.add(name)
+            if (store.getCustomNames().containsKey(station.streamUrl)) parts.add("الاسم الأصلي: " + station.name)
+            if (baseIdx >= 0) parts.add("ترتيبها " + (baseIdx + 1) + " من " + total)
+            parts.add("القسم: " + sectionTitle)
+            if (station.bitrateKbps > 0) parts.add("الجودة " + station.bitrateKbps + " كيلوبت")
+            if (station.isMaspero) parts.add("من إذاعات ماسبيرو")
+            if (isFav) parts.add("في المفضلة")
+            status(parts.joinToString("، "))
+        }
+        add("نسخ رابط البث") {
+            val ok = runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("station", station.streamUrl))
+            }.isSuccess
+            status(if (ok) "اتنسخ رابط البث" else "معرفتش أنسخ الرابط")
+        }
+        add("فحص اتصال المحطة") {
+            status("بفحص $name...")
+            scope.launch {
+                val ok = RadioScanner.isAlive(station)
+                status(if (ok) "$name: الاتصال شغّال" else "$name: المحطة مش بترد دلوقتي")
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("خيارات: $name")
+            .setItems(items.toTypedArray()) { _, i -> acts[i]() }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun confirmDialog(title: String, yes: String, onYes: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setPositiveButton(yes) { _, _ -> onYes() }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun moveStation(st: RadioStation, target: Int) {
+        val urls = baseList().map { it.streamUrl }.toMutableList()
+        val from = urls.indexOf(st.streamUrl)
+        if (from < 0) return
+        if (target < 0) {
+            status("المحطة في أول القائمة بالفعل")
+            return
+        }
+        if (target > urls.lastIndex) {
+            status("المحطة في آخر القائمة بالفعل")
+            return
+        }
+        if (target == from) {
+            status("المحطة في المكان ده بالفعل")
+            return
+        }
+        val u = urls.removeAt(from)
+        urls.add(target, u)
+        store.setOrder(sectionKey, urls)
+        showList(announce = false)
+        status(st.displayName() + " بقت رقم " + (target + 1) + " من " + urls.size)
+    }
+
+    private fun askPositionDialog(st: RadioStation, total: Int) {
+        val input = EditText(this).apply {
+            hint = "رقم من 1 إلى $total"
+            contentDescription = "اكتب رقم المكان الجديد من 1 إلى $total"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        AlertDialog.Builder(this)
+            .setTitle("نقل إلى رقم معيّن")
+            .setView(input)
+            .setPositiveButton("نقل") { _, _ ->
+                val n = input.text.toString().trim().toIntOrNull()
+                if (n == null || n < 1 || n > total) status("الرقم لازم يكون من 1 إلى $total") else moveStation(st, n - 1)
             }
             .setNegativeButton("إلغاء", null)
             .show()
@@ -666,6 +784,7 @@ class RadioActivity : Activity() {
     private fun showMoreDialog() {
         val scanning = scanJob?.isActive == true
         val items = arrayOf(
+            "خيارات المحطة المحددة (زي الضغط المطول)",
             "معلومات المحطة الحالية",
             "إضافة محطة يدويًا",
             "حذف محطة من اللي أضفتها",
@@ -680,19 +799,23 @@ class RadioActivity : Activity() {
             .setTitle("خيارات أخرى")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showStationInfo()
-                    1 -> showAddStationDialog()
-                    2 -> showDeleteUserStationDialog()
-                    3 -> refreshCurrentSection()
-                    4 -> showAddM3uDialog()
-                    5 -> if (scanning) stopScan() else startScan()
-                    6 -> {
+                    0 -> {
+                        val st = lastSelected ?: radioService?.currentStation()
+                        if (st == null) status("اختار محطة من القائمة الأول") else showStationOptionsDialog(st)
+                    }
+                    1 -> showStationInfo()
+                    2 -> showAddStationDialog()
+                    3 -> showDeleteUserStationDialog()
+                    4 -> refreshCurrentSection()
+                    5 -> showAddM3uDialog()
+                    6 -> if (scanning) stopScan() else startScan()
+                    7 -> {
                         store.restoreAllHidden()
                         status("تم استرجاع كل المحطات المخفية")
                         showList(announce = false)
                     }
-                    7 -> announceNowPlaying()
-                    8 -> playLastStation()
+                    8 -> announceNowPlaying()
+                    9 -> playLastStation()
                 }
             }
             .setNegativeButton("إلغاء", null)

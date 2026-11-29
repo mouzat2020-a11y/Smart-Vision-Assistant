@@ -13,7 +13,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
+import android.webkit.WebSettings
+import android.webkit.WebView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
@@ -217,6 +220,7 @@ class RadioService : MediaSessionService() {
         resolveJob?.cancel()
         cancelReconnect()
         player?.stop()
+        stopWeb()
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
 
         store.setLastPlayedUrl(station.streamUrl)
@@ -231,6 +235,12 @@ class RadioService : MediaSessionService() {
             msg = "جاري تجهيز البث لـ ${station.displayName()}..."
         )
         startForegroundNotification(station.displayName(), isPlaying = true)
+
+        // الجزيرة: سيرفراتها بتشتغل بس من جوّه صفحة على موقع الجزيرة، فبنشغّلها بمتصفح داخلي زي إضافة الـ Lua
+        if (rawUrl.contains("getaj.net", ignoreCase = true)) {
+            playViaWebView(station, rawUrl)
+            return
+        }
 
         resolveJob = serviceScope.launch {
             val resolved = MasperoStreamResolver.resolvePlayableUrl(rawUrl, applicationContext)
@@ -306,6 +316,22 @@ class RadioService : MediaSessionService() {
         if (_playbackState.value.currentUrl.isBlank()) null else playlist.getOrNull(currentIndex)
 
     fun togglePlayPause() {
+        if (webMode) {
+            val v = webView ?: return
+            val title = playlist.getOrNull(currentIndex)?.displayName().orEmpty()
+            if (webPaused) {
+                v.evaluateJavascript(WEB_PLAY_JS, null)
+                webPaused = false
+                updateState(isPlaying = true, isPaused = false, isBuffering = false, msg = "شغّال الآن: $title")
+                updateNotification(title, true)
+            } else {
+                v.evaluateJavascript("(function(){var a=document.getElementById('a');if(a)a.pause();})()", null)
+                webPaused = true
+                updateState(isPlaying = false, isPaused = true, isBuffering = false, msg = "متوقف مؤقتًا: $title")
+                updateNotification(title, false)
+            }
+            return
+        }
         val exo = player ?: return
         if (exo.isPlaying) {
             exo.pause()
@@ -338,6 +364,7 @@ class RadioService : MediaSessionService() {
         cancelReconnect()
         recActive = false
         player?.stop()
+        stopWeb()
         stopForeground(STOP_FOREGROUND_REMOVE)
         updateState(isPlaying = false, isPaused = false, isBuffering = false, isRecording = false, msg = "تم إيقاف الراديو")
     }
@@ -359,6 +386,140 @@ class RadioService : MediaSessionService() {
         updateState(msg = "سيتوقف البث تلقائياً بعد $minutes دقيقة")
     }
 
+    // ---------------- الجزيرة: تشغيل عن طريق متصفح داخلي (نفس طريقة إضافة الـ Lua) ----------------
+
+    private var webView: WebView? = null
+    private var webMode = false
+    private var webPaused = false
+    private var webStarted = false
+    private var webTries = 0
+    private var webStall = 0
+    private var webLastT = -1.0
+    private var webGen = 0
+    private var webPoll: Runnable? = null
+    private var webWakeLock: PowerManager.WakeLock? = null
+
+    private fun playViaWebView(station: RadioStation, url: String) {
+        webMode = true
+        webPaused = false
+        webStarted = false
+        webTries = 0
+        webStall = 0
+        webLastT = -1.0
+        val gen = ++webGen
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "جاري الاتصال بـ ${station.displayName()}...")
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "smartvision:radioweb")
+            wl.setReferenceCounted(false)
+            wl.acquire(6 * 60 * 60 * 1000L)
+            webWakeLock = wl
+            val view = WebView(applicationContext)
+            webView = view
+            val st = view.settings
+            st.javaScriptEnabled = true
+            st.domStorageEnabled = true
+            st.mediaPlaybackRequiresUserGesture = false
+            st.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            st.userAgentString = WEB_UA
+            val safe = url.replace(Regex("[\"'<>\\s\\\\]"), "")
+            view.loadDataWithBaseURL("https://www.aljazeera.net/", WEB_HTML.replace("__SRC__", safe), "text/html", "UTF-8", null)
+        } catch (e: Exception) {
+            stopWeb()
+            handleFailure(station)
+            return
+        }
+        val r = Runnable { pollWeb(station, gen) }
+        webPoll = r
+        mainHandler.postDelayed(r, 1500L)
+    }
+
+    private fun pollWeb(station: RadioStation, gen: Int) {
+        if (gen != webGen) return
+        val view = webView ?: return
+        webTries++
+        view.evaluateJavascript(WEB_JS) { v ->
+            if (gen != webGen) return@evaluateJavascript
+            val text = (v ?: "").replace("\"", "")
+            val m = Regex("^(.*?)\\|(.)\\|([\\d.]+)\\|(.*)$").find(text)
+            if (m != null) {
+                val paused = m.groupValues[2] == "P"
+                val t = m.groupValues[3].toDoubleOrNull() ?: 0.0
+                val h = m.groupValues[4]
+                if (h.startsWith("F:")) {
+                    webGiveUp(station, h)
+                    return@evaluateJavascript
+                }
+                if (!webStarted) {
+                    if (t > 0.5 && !paused) {
+                        webStarted = true
+                        webStall = 0
+                        webLastT = t
+                        reconnectAttempts = 0
+                        store.clearDeadUrl(station.streamUrl)
+                        updateState(isPlaying = true, isPaused = false, isBuffering = false, msg = "شغّال الآن: ${station.displayName()}")
+                        updateNotification(station.displayName(), true)
+                    }
+                } else {
+                    if (webPaused) {
+                        webStall = 0
+                    } else if (t <= webLastT + 0.2) {
+                        webStall++
+                        if (webStall == 3) {
+                            view.evaluateJavascript(WEB_PLAY_JS, null)
+                        } else if (webStall >= 6) {
+                            webGiveUp(station, "البث وقف")
+                            return@evaluateJavascript
+                        }
+                    } else {
+                        webStall = 0
+                    }
+                    webLastT = t
+                }
+            }
+        }
+        if (!webStarted && webTries >= 30) {
+            webGiveUp(station, "مفيش صوت بعد 30 ثانية")
+            return
+        }
+        val r = Runnable { pollWeb(station, gen) }
+        webPoll = r
+        mainHandler.postDelayed(r, if (webStarted) 4000L else 1000L)
+    }
+
+    private fun webGiveUp(station: RadioStation, why: String) {
+        stopWeb()
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "تعذر تشغيل ${station.displayName()}: $why")
+        handleFailure(station)
+    }
+
+    private fun stopWeb() {
+        webGen++
+        webPoll?.let { mainHandler.removeCallbacks(it) }
+        webPoll = null
+        val v = webView
+        webView = null
+        webMode = false
+        webPaused = false
+        webStarted = false
+        webTries = 0
+        webStall = 0
+        webLastT = -1.0
+        try {
+            webWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (e: Exception) {
+        }
+        webWakeLock = null
+        if (v != null) {
+            try {
+                v.stopLoading()
+                v.loadUrl("about:blank")
+                v.destroy()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     // ---------------- التسجيل ----------------
 
     fun toggleRecording() {
@@ -372,6 +533,10 @@ class RadioService : MediaSessionService() {
     private fun startRecording() {
         val station = playlist.getOrNull(currentIndex)
         val url = lastPlayableUrl
+        if (webMode) {
+            updateState(msg = "التسجيل مش متاح للمحطة دي")
+            return
+        }
         if (station == null || url.isBlank() || player?.isPlaying != true) {
             updateState(msg = "شغّل محطة الأول وبعدين ابدأ التسجيل")
             return
@@ -535,6 +700,7 @@ class RadioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        stopWeb()
         recActive = false
         sleepRunnable?.let { mainHandler.removeCallbacks(it) }
         cancelReconnect()
@@ -551,6 +717,38 @@ class RadioService : MediaSessionService() {
         const val NOTIFICATION_ID = 4076
         const val MAX_RECONNECTS = 15
         private const val APP_TAG = "Smart Vision Assistant"
+        private const val WEB_UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        private const val WEB_JS =
+            "(function(){var a=document.getElementById('a');if(!a)return 'N|P|0|';var e=a.error?('E'+a.error.code):'';return e+'|'+(a.paused?'P':'R')+'|'+(a.currentTime||0)+'|'+(window.__st||'');})()"
+        private const val WEB_PLAY_JS =
+            "(function(){var a=document.getElementById('a');if(a){var p=a.play();if(p&&p.catch)p.catch(function(){});}})()"
+        private const val WEB_HTML = """<html><head><meta charset="utf-8"></head><body>
+<audio id="a" autoplay playsinline></audio>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js"></script>
+<script>
+var SRC="__SRC__";
+var a=document.getElementById('a');
+var usedHls=false;
+function useHls(){
+  usedHls=true;
+  try{
+    var h=new Hls({lowLatencyMode:false});
+    h.on(Hls.Events.ERROR,function(ev,d){ if(d&&d.fatal){ window.__st='F:hls:'+(d.details||d.type||''); } });
+    h.on(Hls.Events.MANIFEST_PARSED,function(){ var p=a.play(); if(p&&p.catch)p.catch(function(){}); });
+    h.loadSource(SRC);
+    h.attachMedia(a);
+  }catch(e){ window.__st='F:hlsjs:'+e; }
+}
+a.addEventListener('error',function(){
+  if(!usedHls && window.Hls && Hls.isSupported()){ useHls(); }
+  else{ window.__st='F:native:'+(a.error?a.error.code:''); }
+});
+var cp=a.canPlayType('application/vnd.apple.mpegurl');
+if(cp){ a.src=SRC; var p0=a.play(); if(p0&&p0.catch)p0.catch(function(){}); }
+else if(window.Hls && Hls.isSupported()){ useHls(); }
+else{ a.src=SRC; var p1=a.play(); if(p1&&p1.catch)p1.catch(function(){}); }
+</script></body></html>"""
         const val ACTION_LOCAL_BIND = "com.mostafa.smartvision.radio.LOCAL_BIND"
         const val ACTION_TOGGLE = "com.mostafa.smartvision.radio.ACTION_TOGGLE"
         const val ACTION_NEXT = "com.mostafa.smartvision.radio.ACTION_NEXT"
