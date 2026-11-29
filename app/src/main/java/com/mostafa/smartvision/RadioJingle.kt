@@ -1,11 +1,45 @@
 package com.mostafa.smartvision
 
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
+
 // نغمة راديو قصيرة بتشتغل لما تنتقل لتبويب الراديو: خشخشة خفيفة، ثم صوت ضبط محطة صاعد، ثم نغمتين هادئتين.
 // بتتولد بالكود بدون أي ملف صوت، وبتتبع نفس خيار "نغمة فتح التطبيق" في الإعدادات.
+// بتتقفل لوحدها لما تخلص (من غير ما نستنى بـ Thread.sleep)، وبتتوقف فورًا لما محطة تبدأ.
 object RadioJingle {
+
+    private var track: AudioTrack? = null
+
     fun play() {
         if (!Store.chimeOn()) return
         Thread { render() }.start()
+    }
+
+    /** إيقاف النغمة فورًا (بيتنادى لما محطة تبدأ تشتغل) */
+    @Synchronized
+    fun stop() {
+        val t = track ?: return
+        track = null
+        try {
+            t.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            t.release()
+        } catch (e: Exception) {
+        }
+    }
+
+    @Synchronized
+    private fun finished(t: AudioTrack) {
+        if (track === t) track = null
+        try {
+            t.release()
+        } catch (e: Exception) {
+        }
     }
 
     // نغمة بصوت ناعم (أصل وتوافقياته) مع بداية سريعة وخفوت تدريجي
@@ -58,7 +92,6 @@ object RadioJingle {
     }
 
     private fun render() {
-        var track: android.media.AudioTrack? = null
         try {
             val rate = 22050
             val total = (rate * 2.5).toInt()
@@ -75,29 +108,46 @@ object RadioJingle {
                 if (v < -1.0) v = -1.0
                 pcm[i] = (v * 30000.0).toInt().toShort()
             }
-            val attrs = android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
-            val fmt = android.media.AudioFormat.Builder()
+            val fmt = AudioFormat.Builder()
                 .setSampleRate(rate)
-                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build()
-            val tr = android.media.AudioTrack.Builder()
+            val tr = AudioTrack.Builder()
                 .setAudioAttributes(attrs)
                 .setAudioFormat(fmt)
                 .setBufferSizeInBytes(pcm.size * 2)
-                .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
-            track = tr
+            synchronized(this) {
+                val old = track
+                track = tr
+                if (old != null) {
+                    try {
+                        old.stop()
+                        old.release()
+                    } catch (e: Exception) {
+                    }
+                }
+            }
             tr.write(pcm, 0, pcm.size)
+            // بدل Thread.sleep: لما النغمة تخلص بيتنادى المستمع ويقفل المشغّل
+            tr.setNotificationMarkerPosition(pcm.size - 1)
+            tr.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                override fun onMarkerReached(t: AudioTrack?) {
+                    if (t != null) finished(t)
+                }
+
+                override fun onPeriodicNotification(t: AudioTrack?) {
+                }
+            }, Handler(Looper.getMainLooper()))
             tr.play()
-            Thread.sleep(2600)
         } catch (e: Exception) {
             // النغمة اختيارية: أي فشل فيها لا يؤثر على التطبيق
-        } finally {
-            try { track?.release() } catch (e: Exception) { }
         }
     }
 }

@@ -120,25 +120,37 @@ class MainActivity : Activity() {
         btnRadioPause.isAllCaps = false
         btnRadioPause.setOnClickListener { radioPauseResume() }
         radioRow.addView(btnRadioPause, LinearLayout.LayoutParams(0, -2, 1f))
-        val btnRadioSleep = Button(this)
+        radioBar.addView(radioRow)
+        val radioRow2 = LinearLayout(this)
+        radioRow2.orientation = LinearLayout.HORIZONTAL
+        radioRow2.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        btnRadioRecord = Button(this)
+        btnRadioRecord.text = "تسجيل"
+        btnRadioRecord.isAllCaps = false
+        btnRadioRecord.setOnClickListener { radioToggleRecord() }
+        radioRow2.addView(btnRadioRecord, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRadioSleep = Button(this)
         btnRadioSleep.text = "مؤقت النوم"
         btnRadioSleep.isAllCaps = false
         btnRadioSleep.setOnClickListener { showRadioSleepDialog() }
-        radioRow.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
-        radioBar.addView(radioRow)
-        page.pinned.addView(radioBar)
+        radioRow2.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
+        radioBar.addView(radioRow2)
 
         page.bottomButton("الإعدادات") { startActivity(Intent(this, SettingsActivity::class.java)) }
+        // شريط الراديو في آخر الشاشة، فوق أزرار الرئيسية والنظرة العامة والرجوع
+        page.bottom.addView(radioBar)
         showTab(0)
     }
 
     private var curTab = -1
 
-    // ---------- أزرار تحكم الراديو (ثابتة فوق أزرار التبويبات) ----------
+    // ---------- أزرار تحكم الراديو (ثابتة في آخر الشاشة، فوق أزرار النظام) ----------
     private lateinit var radioBar: LinearLayout
     private lateinit var radioStatus: TextView
     private lateinit var btnRadioStop: Button
     private lateinit var btnRadioPause: Button
+    private lateinit var btnRadioRecord: Button
+    private lateinit var btnRadioSleep: Button
     private var radioSrv: RadioService? = null
     private var radioBound = false
     private var radioActive = false
@@ -212,6 +224,8 @@ class MainActivity : Activity() {
                 radioActive = st.isPlaying || st.isPaused || st.isBuffering
                 btnRadioStop.text = if (radioActive) "إيقاف" else "تشغيل"
                 btnRadioPause.text = if (st.isPaused) "استئناف" else "إيقاف مؤقت"
+                btnRadioRecord.text = if (st.isRecording) "إيقاف التسجيل" else "تسجيل"
+                btnRadioSleep.text = if (st.sleepRemainingMin > 0) "مؤقت النوم: باقي " + st.sleepRemainingMin + " د" else "مؤقت النوم"
                 if (st.statusMessage != lastRadioMsg) {
                     lastRadioMsg = st.statusMessage
                     radioStatus.text = st.statusMessage
@@ -251,6 +265,15 @@ class MainActivity : Activity() {
             return
         }
         withRadio { it.setQueueAndPlay(listOf(last), 0) }
+    }
+
+    private fun radioToggleRecord() {
+        val s = radioSrv
+        if (s == null || s.playbackState.value.isPlaying.not() && s.playbackState.value.isRecording.not()) {
+            radioStatus.text = "شغّل محطة الأول وبعدين ابدأ التسجيل"
+            return
+        }
+        s.toggleRecording()
     }
 
     private fun radioPauseResume() {
