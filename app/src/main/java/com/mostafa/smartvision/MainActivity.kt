@@ -1,12 +1,28 @@
 package com.mostafa.smartvision
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.net.Uri
 import android.os.Bundle
+import android.os.IBinder
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
+import com.mostafa.smartvision.radio.RadioService
+import com.mostafa.smartvision.radio.RadioStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class MainActivity : Activity() {
     private lateinit var page: Page
@@ -80,17 +96,207 @@ class MainActivity : Activity() {
             tabButtons.add(b)
         }
         page.bottom.addView(row)
+
+        // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، مؤقت النوم (فوق أزرار التبويبات)
+        radioBar = LinearLayout(this)
+        radioBar.orientation = LinearLayout.VERTICAL
+        radioBar.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        radioBar.visibility = View.GONE
+        radioStatus = TextView(this)
+        radioStatus.textSize = 16f
+        radioStatus.setPadding(8, 8, 8, 8)
+        radioStatus.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        radioBar.addView(radioStatus)
+        val radioRow = LinearLayout(this)
+        radioRow.orientation = LinearLayout.HORIZONTAL
+        radioRow.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        btnRadioStop = Button(this)
+        btnRadioStop.text = "تشغيل"
+        btnRadioStop.isAllCaps = false
+        btnRadioStop.setOnClickListener { radioToggleStop() }
+        radioRow.addView(btnRadioStop, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRadioPause = Button(this)
+        btnRadioPause.text = "إيقاف مؤقت"
+        btnRadioPause.isAllCaps = false
+        btnRadioPause.setOnClickListener { radioPauseResume() }
+        radioRow.addView(btnRadioPause, LinearLayout.LayoutParams(0, -2, 1f))
+        val btnRadioSleep = Button(this)
+        btnRadioSleep.text = "مؤقت النوم"
+        btnRadioSleep.isAllCaps = false
+        btnRadioSleep.setOnClickListener { showRadioSleepDialog() }
+        radioRow.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
+        radioBar.addView(radioRow)
+        page.pinned.addView(radioBar)
+
         page.bottomButton("الإعدادات") { startActivity(Intent(this, SettingsActivity::class.java)) }
         showTab(0)
     }
 
     private var curTab = -1
 
+    // ---------- أزرار تحكم الراديو (ثابتة فوق أزرار التبويبات) ----------
+    private lateinit var radioBar: LinearLayout
+    private lateinit var radioStatus: TextView
+    private lateinit var btnRadioStop: Button
+    private lateinit var btnRadioPause: Button
+    private var radioSrv: RadioService? = null
+    private var radioBound = false
+    private var radioActive = false
+    private var lastRadioMsg = ""
+    private var pendingRadioAction: (() -> Unit)? = null
+    private var radioJob: Job? = null
+    private val radioScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private val radioConn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val b = service as? RadioService.LocalBinder ?: return
+            radioSrv = b.getService()
+            radioBound = true
+            observeRadio()
+            val pending = pendingRadioAction
+            pendingRadioAction = null
+            pending?.invoke()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            radioSrv = null
+            radioBound = false
+        }
+    }
+
+    private fun bindRadio(create: Boolean) {
+        if (radioBound) return
+        val i = Intent(this, RadioService::class.java).apply { action = RadioService.ACTION_LOCAL_BIND }
+        val ok = bindService(i, radioConn, if (create) Context.BIND_AUTO_CREATE else 0)
+        if (!ok) {
+            try {
+                unbindService(radioConn)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun unbindRadio() {
+        radioJob?.cancel()
+        radioJob = null
+        if (radioBound) {
+            try {
+                unbindService(radioConn)
+            } catch (e: Exception) {
+            }
+        }
+        radioBound = false
+        radioSrv = null
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bindRadio(false)
+    }
+
+    override fun onStop() {
+        unbindRadio()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        radioScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun observeRadio() {
+        val s = radioSrv ?: return
+        radioJob?.cancel()
+        radioJob = radioScope.launch {
+            s.playbackState.collectLatest { st ->
+                radioActive = st.isPlaying || st.isPaused || st.isBuffering
+                btnRadioStop.text = if (radioActive) "إيقاف" else "تشغيل"
+                btnRadioPause.text = if (st.isPaused) "استئناف" else "إيقاف مؤقت"
+                if (st.statusMessage != lastRadioMsg) {
+                    lastRadioMsg = st.statusMessage
+                    radioStatus.text = st.statusMessage
+                }
+                updateRadioBar()
+            }
+        }
+    }
+
+    // الشريط بيظهر في تبويب الراديو، وفي أي تبويب تاني لو الراديو شغّال
+    private fun updateRadioBar() {
+        radioBar.visibility = if (curTab == 4 || radioActive) View.VISIBLE else View.GONE
+    }
+
+    private fun withRadio(action: (RadioService) -> Unit) {
+        val s = radioSrv
+        if (s != null) {
+            action(s)
+            return
+        }
+        pendingRadioAction = { radioSrv?.let(action) }
+        startService(Intent(this, RadioService::class.java))
+        bindRadio(true)
+    }
+
+    private fun radioToggleStop() {
+        val s = radioSrv
+        val st = s?.playbackState?.value
+        val active = st != null && (st.isPlaying || st.isPaused || st.isBuffering)
+        if (s != null && active) {
+            s.stopPlayback()
+            return
+        }
+        val last = RadioStore(this).getLastStation()
+        if (last == null) {
+            radioStatus.text = "اختار محطة من الأقسام الأول"
+            return
+        }
+        withRadio { it.setQueueAndPlay(listOf(last), 0) }
+    }
+
+    private fun radioPauseResume() {
+        val s = radioSrv
+        val st = s?.playbackState?.value
+        if (s != null && st != null && (st.isPlaying || st.isPaused)) s.togglePlayPause() else radioStatus.text = "مفيش بث شغّال دلوقتي"
+    }
+
+    private fun showRadioSleepDialog() {
+        val labels = arrayOf("15 دقيقة", "30 دقيقة", "45 دقيقة", "60 دقيقة", "90 دقيقة", "إلغاء المؤقت", "وقت مخصص بالدقايق")
+        val mins = intArrayOf(15, 30, 45, 60, 90, 0, -1)
+        AlertDialog.Builder(this)
+            .setTitle("مؤقت النوم")
+            .setItems(labels) { _, i ->
+                if (mins[i] == -1) showRadioCustomSleepDialog() else withRadio { it.setSleepTimer(mins[i]) }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showRadioCustomSleepDialog() {
+        val input = EditText(this)
+        input.hint = "عدد الدقايق"
+        input.contentDescription = "اكتب عدد الدقايق قبل ما الراديو يقف لوحده"
+        input.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        AlertDialog.Builder(this)
+            .setTitle("مؤقت النوم بوقت مخصص")
+            .setView(input)
+            .setPositiveButton("ضبط") { _, _ ->
+                val m = input.text.toString().trim().toIntOrNull()
+                if (m == null || m < 1 || m > 720) {
+                    radioStatus.text = "اكتب رقم من 1 لـ 720 دقيقة"
+                } else {
+                    withRadio { it.setSleepTimer(m) }
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun showTab(i: Int) {
         // نغمة إخبارية لما ننتقل لتبويب الأخبار (مش كل مرة بنضغط عليه وإحنا فيه)
         if (i == 3 && curTab != 3) NewsJingle.play()
         if (i == 4 && curTab != 4) RadioJingle.play()
         curTab = i
+        updateRadioBar()
         for (k in tabButtons.indices) {
             val sel = (k == i)
             tabButtons[k].isSelected = sel
