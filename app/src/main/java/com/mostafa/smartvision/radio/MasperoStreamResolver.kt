@@ -188,7 +188,7 @@ object MasperoStreamResolver {
     }
 
     private fun cleanHtml(raw: String): String =
-        raw.replace("\/", "/")
+        raw.replace("\\/", "/")
             .replace("\\u0026", "&")
             .replace("&amp;", "&")
 }
