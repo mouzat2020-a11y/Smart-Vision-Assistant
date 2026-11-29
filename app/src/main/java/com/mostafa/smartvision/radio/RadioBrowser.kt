@@ -218,6 +218,10 @@ object RadioBrowser {
         }.getOrNull()
     }
 
+    fun deleteCache(ctx: Context, key: String) {
+        runCatching { cacheFile(ctx, key).delete() }
+    }
+
     fun saveCache(ctx: Context, key: String, list: List<RadioStation>) {
         runCatching {
             val arr = JSONArray()

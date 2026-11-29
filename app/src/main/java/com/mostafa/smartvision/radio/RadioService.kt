@@ -283,6 +283,10 @@ class RadioService : MediaSessionService() {
         reconnectRunnable = null
     }
 
+    /** المحطة اللي شغّالة أو اتشغلت آخر مرة (null لو لسه ما اتشغّلش حاجة) */
+    fun currentStation(): RadioStation? =
+        if (_playbackState.value.currentUrl.isBlank()) null else playlist.getOrNull(currentIndex)
+
     fun togglePlayPause() {
         val exo = player ?: return
         if (exo.isPlaying) {
