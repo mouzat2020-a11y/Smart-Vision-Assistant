@@ -137,10 +137,14 @@ class MainActivity : Activity() {
             }
         } else {
             page.section("الراديو والقنوات")
-            page.button("فتح الراديو والقنوات") { openRadio("masp") }
             page.button("إذاعات ماسبيرو") { openRadio("masp") }
-            page.button("القنوات التلفزيونية (صوت فقط)") { openRadio("tv:all") }
+            page.button("المحطات الرقمية والخاصة (الباقي)") { openRadio("other") }
+            page.button("كل المحطات") { openRadio("all") }
             page.button("المفضلة") { openRadio("fav") }
+            page.button("محطات أضفتها أنت") { openRadio("mine") }
+            page.button("الإذاعات العربية (حسب القسم والدولة)") { openRadio("menu:arabic") }
+            page.button("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
+            page.button("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
         }
     }
 
