@@ -38,7 +38,18 @@ jobs:
           fi
           echo "SV_KEY_PASSWORD=$CLEAN" >> "$GITHUB_ENV"
       - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee build-debug.log
+      - name: Show build errors in summary
+        if: failure()
+        run: |
+          grep -E "^e: |What went wrong|Execution failed|Could not|Manifest merger|AAPT|error:|Compilation error|AAR metadata|Dependency '" -A3 build-debug.log | head -60 > errors.txt || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat errors.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          msg=$(awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}' errors.txt)
+          echo "::error title=Build errors::${msg}"
       - name: Build release APK
         run: gradle assembleRelease --stacktrace
       - name: Upload APK
