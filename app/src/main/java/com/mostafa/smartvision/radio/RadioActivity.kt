@@ -627,7 +627,7 @@ class RadioActivity : Activity() {
         }
         if (sectionKey != "fav") {
             add("إخفاء المحطة من القوائم") {
-                store.hideUrl(station.streamUrl)
+                store.hideStation(station)
                 status("اتخفت: $name. بترجّعها من خيارات أخرى ثم إرجاع المحطات المخفية")
                 showList(announce = false)
             }
@@ -645,7 +645,7 @@ class RadioActivity : Activity() {
         } else {
             add("حذف المحطة (مش شغّالة)") {
                 confirmDialog("تأكيد حذف $name", "نعم، احذفها") {
-                    store.hideUrl(station.streamUrl)
+                    store.hideStation(station)
                     if (store.isFavorite(station.streamUrl)) store.toggleFavorite(station)
                     status("اتحذفت: $name. لو حبيت ترجعها: خيارات أخرى ثم إرجاع المحطات المخفية")
                     showList(announce = false)
