@@ -10,6 +10,8 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.text.Editable
 import android.text.TextWatcher
@@ -26,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +53,11 @@ class RadioActivity : Activity() {
     private lateinit var btnPause: Button
     private lateinit var btnFavCurrent: Button
     private lateinit var btnRecord: Button
+    private lateinit var btnSleep: Button
+    private lateinit var org: RadioOrg
+    private var suppressSearch = false
+    private var searchQuery = ""
+    private var searchResults: List<RadioStation> = emptyList()
 
     // مفاتيح الأقسام: masp | all | fav | mine | tv:<cat> | ar:<key> | cc:<CC>
     private var sectionKey = "masp"
@@ -80,6 +88,7 @@ class RadioActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = RadioStore(this)
+        org = RadioOrg(store)
         title = "الراديو والقنوات"
         buildUi()
         requestNotificationPermission()
@@ -112,6 +121,8 @@ class RadioActivity : Activity() {
         key == "arall" -> "كل الإذاعات العربية اللي اتحملت"
         key == "fav" -> "المفضلة"
         key == "mine" -> "محطات أضفتها أنت"
+        key == "hidden" -> "المحطات المخفية"
+        key == "search" -> "نتيجة البحث: " + searchQuery
         key.startsWith("tv:") -> "القنوات التلفزيونية، " + RadioTv.title(key.removePrefix("tv:"))
         key.startsWith("ar:") -> RadioBrowser.sections.firstOrNull { it.key == key.removePrefix("ar:") }?.title ?: "إذاعات عربية"
         key.startsWith("cc:") -> "إذاعات " + (RadioBrowser.countries.firstOrNull { it.first == key.removePrefix("cc:") }?.second ?: "")
@@ -143,35 +154,27 @@ class RadioActivity : Activity() {
         }
         root.addView(statusView, matchWrap())
 
-        // الصف 1: زر واحد بيتحول بين تشغيل وإيقاف، وزر الإيقاف المؤقت
+        // الصف 1: السابقة والتالية
         val r1 = horizontalRow()
-        btnToggleStop = actionButton("تشغيل", null) { onToggleStop() }
-        r1.addView(btnToggleStop, weighted())
-        btnPause = actionButton("إيقاف مؤقت", null) { onPauseResume() }
-        r1.addView(btnPause, weighted())
+        r1.addView(actionButton("المحطة السابقة", "تشغيل المحطة السابقة") { radioService?.playPrevious() }, weighted())
+        r1.addView(actionButton("المحطة التالية", "تشغيل المحطة التالية") { radioService?.playNext() }, weighted())
         root.addView(r1)
 
-        // الصف 2: السابقة والتالية
+        // الصف 2: مؤقت النوم والمفضلة وبحث في كل المحطات
         val r2 = horizontalRow()
-        r2.addView(actionButton("المحطة السابقة", "تشغيل المحطة السابقة") { radioService?.playPrevious() }, weighted())
-        r2.addView(actionButton("المحطة التالية", "تشغيل المحطة التالية") { radioService?.playNext() }, weighted())
+        btnSleep = actionButton("مؤقت النوم", null) { showSleepTimerDialog() }
+        r2.addView(btnSleep, weighted())
+        btnFavCurrent = actionButton("إضافة للمفضلة", null) { toggleFavoriteOfSelected() }
+        r2.addView(btnFavCurrent, weighted())
+        r2.addView(actionButton("بحث في كل المحطات", "بحث بالاسم في كل الأقسام المحمّلة والمحفوظة") { showGlobalSearchDialog() }, weighted())
         root.addView(r2)
 
-        // الصف 3: مؤقت النوم والتسجيل والمفضلة
+        // الصف 3: الأقسام والإذاعات العربية وخيارات أخرى
         val r3 = horizontalRow()
-        r3.addView(actionButton("مؤقت النوم", "ضبط مؤقت إيقاف الراديو تلقائيًا") { showSleepTimerDialog() }, weighted())
-        btnRecord = actionButton("تسجيل", null) { radioService?.toggleRecording() }
-        r3.addView(btnRecord, weighted())
-        btnFavCurrent = actionButton("إضافة للمفضلة", null) { toggleFavoriteOfSelected() }
-        r3.addView(btnFavCurrent, weighted())
+        r3.addView(actionButton("اختيار القسم", "اختيار قسم المحطات: ماسبيرو، الرقمية، كل المحطات، المفضلة، اللي أضفتها") { chooseSection() }, weighted())
+        r3.addView(actionButton("الإذاعات العربية", "الإذاعات العربية حسب القسم والدولة والقنوات التلفزيونية صوت فقط") { chooseArabicMenu() }, weighted())
+        r3.addView(actionButton("خيارات أخرى", "خيارات أخرى: معلومات المحطة، إضافة محطة، تحديث، فحص المحطات") { showMoreDialog() }, weighted())
         root.addView(r3)
-
-        // الصف 4: الأقسام (بترتيب إضافة الـ Lua) والإذاعات العربية وخيارات أخرى
-        val r4 = horizontalRow()
-        r4.addView(actionButton("اختيار القسم", "اختيار قسم المحطات: ماسبيرو، الرقمية، كل المحطات، المفضلة، اللي أضفتها") { chooseSection() }, weighted())
-        r4.addView(actionButton("الإذاعات العربية", "الإذاعات العربية حسب القسم والدولة والقنوات التلفزيونية صوت فقط") { chooseArabicMenu() }, weighted())
-        r4.addView(actionButton("خيارات أخرى", "خيارات أخرى: معلومات المحطة، إضافة محطة، تحديث، فحص المحطات") { showMoreDialog() }, weighted())
-        root.addView(r4)
 
         searchInput = EditText(this).apply {
             hint = "ابحث بالاسم داخل القسم الحالي"
@@ -179,7 +182,9 @@ class RadioActivity : Activity() {
             setSingleLine(true)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = showList(announce = false)
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    if (!suppressSearch) showList(announce = false)
+                }
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
@@ -201,6 +206,16 @@ class RadioActivity : Activity() {
             }
         }
         root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // شريط التحكم الثابت تحت (فوق أزرار الرئيسية والنظرة العامة والرجوع)
+        val bar = horizontalRow()
+        btnToggleStop = actionButton("تشغيل", null) { onToggleStop() }
+        bar.addView(btnToggleStop, weighted())
+        btnPause = actionButton("إيقاف مؤقت", null) { onPauseResume() }
+        bar.addView(btnPause, weighted())
+        btnRecord = actionButton("تسجيل", null) { onRecordClick() }
+        bar.addView(btnRecord, weighted())
+        root.addView(bar)
 
         setContentView(root)
     }
@@ -230,7 +245,8 @@ class RadioActivity : Activity() {
                 val active = state.isPlaying || state.isPaused || state.isBuffering
                 btnToggleStop.text = if (active) "إيقاف" else "تشغيل"
                 btnPause.text = if (state.isPaused) "استئناف" else "إيقاف مؤقت"
-                btnRecord.text = if (state.isRecording) "إيقاف التسجيل" else "تسجيل"
+                btnRecord.text = if (state.isRecording) "التسجيل شغّال" else "تسجيل"
+                btnSleep.text = if (state.sleepRemainingMin > 0) "مؤقت النوم: باقي " + state.sleepRemainingMin + " د" else "مؤقت النوم"
                 updateFavoriteLabel()
             }
         }
@@ -259,17 +275,56 @@ class RadioActivity : Activity() {
         if (st != null && (st.isPlaying || st.isPaused)) radioService?.togglePlayPause() else status("مفيش بث شغّال دلوقتي")
     }
 
-    // ---------------- الأقسام والقوائم ----------------
+    private fun mmss(sec: Long): String = String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60)
+
+    private fun recInfoText(): String {
+        val st = radioService?.playbackState?.value
+        val sec = st?.recSeconds ?: 0L
+        val mb = String.format(java.util.Locale.US, "%.1f", st?.recMb ?: 0.0)
+        return "المدة " + mmss(sec) + "، الحجم " + mb + " ميجابايت"
+    }
+
+    // لو مفيش تسجيل: يبدأ. ولو شغّال: قايمة فيها (إيقاف وحفظ / إلغاء وحذف) وعداد حي للمدة والحجم
+    private fun onRecordClick() {
+        val st = radioService?.playbackState?.value
+        if (st == null || !st.isRecording) {
+            radioService?.toggleRecording()
+            return
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("التسجيل شغّال")
+            .setMessage(recInfoText())
+            .setPositiveButton("إيقاف وحفظ") { _, _ -> radioService?.toggleRecording() }
+            .setNegativeButton("إلغاء وحذف التسجيل") { _, _ -> radioService?.cancelRecording() }
+            .setNeutralButton("إغلاق", null)
+            .create()
+        dlg.show()
+        val h = Handler(Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                if (!dlg.isShowing) return
+                dlg.setMessage(recInfoText())
+                h.postDelayed(this, 1000L)
+            }
+        }
+        h.postDelayed(tick, 1000L)
+    }
 
     private fun openSection(key: String, title: String) {
         sectionKey = key
         sectionTitle = title
         sectionView.text = title
-        searchInput.setText("")
+        if (searchInput.text.isNotEmpty()) {
+            suppressSearch = true
+            searchInput.setText("")
+            suppressSearch = false
+        }
         when {
             key == "arall" -> {
-                loadAllCachedArabic()
-                showList(announce = true)
+                scope.launch {
+                    loadAllCachedArabic()
+                    if (sectionKey == key) showList(announce = true)
+                }
             }
             key.startsWith("ar:") -> {
                 val sec = RadioBrowser.sections.firstOrNull { it.key == key.removePrefix("ar:") }
@@ -307,6 +362,8 @@ class RadioActivity : Activity() {
                 return@launch
             }
             if (list.isEmpty()) {
+                dynamicLists[key] = emptyList()
+                if (sectionKey == key) showList(announce = false)
                 status("مفيش نتايج للقسم ده")
                 return@launch
             }
@@ -389,6 +446,10 @@ class RadioActivity : Activity() {
             seenNames.add(n)
             out.add(st)
         }
+        // محطات اتنقلت من أقسام تانية (زي الإذاعات العربية) لقسم من الأقسام الأساسية
+        for (st in store.getExtraStations()) {
+            if (seenUrls.add(st.streamUrl)) out.add(st)
+        }
         return out.filterNot { hidden.contains(it.streamUrl) }.map { it.copy(customName = custom[it.streamUrl]) }
     }
 
@@ -409,11 +470,15 @@ class RadioActivity : Activity() {
         val custom = store.getCustomNames()
         fun fix(l: List<RadioStation>) = l.filterNot { hidden.contains(it.streamUrl) }.map { it.copy(customName = custom[it.streamUrl]) }
         return when {
-            key == "masp" -> poolRadio().filter { it.isMaspero }
-            key == "other" -> poolRadio().filter { !it.isMaspero && !it.isUserAdded }
+            key == "masp" || key == "other" || key == "mine" -> {
+                val ov = store.getStationOverrides()
+                val cs = org.customIds()
+                poolRadio().filter { org.secOf(it, ov, cs) == key }
+            }
             key == "all" -> poolRadio()
-            key == "mine" -> fix(store.getUserStations())
             key == "fav" -> store.getFavoriteStations().map { it.copy(customName = custom[it.streamUrl]) }
+            key == "hidden" -> store.getHiddenStations().map { it.copy(customName = custom[it.streamUrl]) }
+            key == "search" -> searchResults
             key == "arall" -> fix(allArabicLoaded())
             key.startsWith("tv:") -> {
                 val cat = key.removePrefix("tv:")
@@ -434,12 +499,57 @@ class RadioActivity : Activity() {
         return out
     }
 
-    private fun loadAllCachedArabic() {
+    // قراءة الكاش من القرص على خيط الخلفية (مش على خيط الشاشة)
+    private suspend fun loadAllCachedArabic() {
         val keys = RadioBrowser.sections.map { "ar:" + it.key } + RadioBrowser.countries.map { "cc:" + it.first }
-        for (k in keys) {
-            if (!dynamicLists.containsKey(k)) {
-                RadioBrowser.loadCache(this, k)?.let { dynamicLists[k] = it }
+        val missing = keys.filter { !dynamicLists.containsKey(it) }
+        if (missing.isEmpty()) return
+        val loaded = withContext(Dispatchers.IO) {
+            missing.mapNotNull { k -> RadioBrowser.loadCache(this@RadioActivity, k)?.let { k to it } }
+        }
+        for ((k, v) in loaded) dynamicLists[k] = v
+    }
+
+    // بحث شامل: كل الأقسام المحمّلة والمحفوظة والقنوات والمفضلة، بتطبيع عربي/إنجليزي موحّد
+    private fun showGlobalSearchDialog() {
+        val input = EditText(this).apply {
+            hint = "اكتب اسم المحطة أو القناة"
+            contentDescription = "اكتب اسم المحطة أو القناة للبحث في كل الأقسام"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("بحث في كل المحطات")
+            .setView(input)
+            .setPositiveButton("بحث") { _, _ -> runGlobalSearch(input.text.toString().trim()) }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun runGlobalSearch(query: String) {
+        if (query.isEmpty()) {
+            status("اكتب كلمة للبحث")
+            return
+        }
+        scope.launch {
+            status("بدوّر عن $query...")
+            loadAllCachedArabic()
+            val tokens = RadioBrowser.norm(query).split(" ").filter { it.isNotEmpty() }
+            val seen = HashSet<String>()
+            val found = ArrayList<RadioStation>()
+            val sources = ArrayList<RadioStation>()
+            sources.addAll(poolRadio())
+            sources.addAll(tvStations)
+            sources.addAll(store.getFavoriteStations())
+            sources.addAll(allArabicLoaded())
+            val hidden = store.getHiddenUrls()
+            for (st in sources) {
+                if (hidden.contains(st.streamUrl)) continue
+                val n = RadioBrowser.norm(st.displayName() + " " + st.name)
+                if (tokens.all { n.contains(it) } && seen.add(st.streamUrl)) found.add(st)
             }
+            searchQuery = query
+            searchResults = found
+            openSection("search", titleFor("search"))
         }
     }
 
@@ -476,7 +586,8 @@ class RadioActivity : Activity() {
 
     // اختيار القسم بنفس ترتيب إضافة الـ Lua
     private fun chooseSection() {
-        val keys = listOf("masp", "other", "all", "fav", "mine")
+        val keys = ArrayList<String>(listOf("masp", "other", "all", "fav", "mine"))
+        if (store.getHiddenStations().isNotEmpty()) keys.add("hidden")
         val labels = keys.map { titleFor(it) + " (" + listFor(it).size + ")" }
         AlertDialog.Builder(this)
             .setTitle("اختار القسم")
@@ -485,7 +596,6 @@ class RadioActivity : Activity() {
             .show()
     }
 
-    // قائمة الإذاعات العربية بنفس ترتيب إضافة الـ Lua
     private fun chooseArabicMenu() {
         val secs = RadioBrowser.sections
         val labels = ArrayList<String>()
@@ -587,6 +697,20 @@ class RadioActivity : Activity() {
     }
 
     // كل خيارات الضغط المطول على المحطة (منقولة من إضافة الـ Lua)
+    private fun streamInfoParts(station: RadioStation): List<String> {
+        val parts = ArrayList<String>()
+        if (station.bitrateKbps > 0) parts.add("الجودة " + station.bitrateKbps + " كيلوبت")
+        val cur = radioService?.currentStation()
+        val ps = radioService?.playbackState?.value
+        if (cur != null && ps != null && cur.streamUrl == station.streamUrl) {
+            if (ps.streamType.isNotBlank()) parts.add("نوع البث " + ps.streamType)
+            if (ps.playerType.isNotBlank()) parts.add("المشغّل " + ps.playerType)
+            if (ps.nowPlaying.isNotBlank()) parts.add("شغال دلوقتي " + ps.nowPlaying)
+        }
+        return parts
+    }
+
+    // كل خيارات الضغط المطول على المحطة (منقولة من إضافة الـ Lua)
     private fun showStationOptionsDialog(station: RadioStation) {
         val items = ArrayList<String>()
         val acts = ArrayList<() -> Unit>()
@@ -596,9 +720,10 @@ class RadioActivity : Activity() {
         }
         val name = station.displayName()
         val isFav = store.isFavorite(station.streamUrl)
-        val canOrder = searchInput.text.isNullOrBlank()
+        val canOrder = searchInput.text.isNullOrBlank() && sectionKey != "search" && sectionKey != "hidden"
         val baseIdx = baseList().indexOfFirst { it.streamUrl == station.streamUrl }
         val total = baseList().size
+        val overrides = store.getStationOverrides()
 
         add("تشغيل") {
             val idx = displayed.indexOfFirst { it.streamUrl == station.streamUrl }
@@ -617,6 +742,14 @@ class RadioActivity : Activity() {
             add("نقل إلى آخر القائمة") { moveStation(station, total - 1) }
             add("نقل إلى رقم معيّن") { askPositionDialog(station, total) }
         }
+        add("نقل إلى قسم آخر") { chooseTargetSection(station) }
+        if (overrides.containsKey(station.streamUrl)) {
+            add("إرجاعها لقسمها الأصلي") {
+                store.setStationOverride(station.streamUrl, null)
+                status("رجعت لقسمها الأصلي: $name")
+                showList(announce = false)
+            }
+        }
         add("إعادة تسمية المحطة") { showRenameDialog(station) }
         if (store.getCustomNames().containsKey(station.streamUrl)) {
             add("إرجاع الاسم الأصلي") {
@@ -625,10 +758,16 @@ class RadioActivity : Activity() {
                 showList(announce = false)
             }
         }
-        if (sectionKey != "fav") {
+        if (sectionKey == "hidden") {
+            add("إظهار المحطة") {
+                store.unhide(station.streamUrl)
+                status("رجعت المحطة للقوائم: $name")
+                showList(announce = false)
+            }
+        } else if (sectionKey != "fav") {
             add("إخفاء المحطة من القوائم") {
                 store.hideStation(station)
-                status("اتخفت: $name. بترجّعها من خيارات أخرى ثم إرجاع المحطات المخفية")
+                status("اتخفت: $name. بترجّعها من قسم المحطات المخفية")
                 showList(announce = false)
             }
         }
@@ -647,7 +786,7 @@ class RadioActivity : Activity() {
                 confirmDialog("تأكيد حذف $name", "نعم، احذفها") {
                     store.hideStation(station)
                     if (store.isFavorite(station.streamUrl)) store.toggleFavorite(station)
-                    status("اتحذفت: $name. لو حبيت ترجعها: خيارات أخرى ثم إرجاع المحطات المخفية")
+                    status("اتحذفت: $name. لو حبيت ترجعها: قسم المحطات المخفية")
                     showList(announce = false)
                 }
             }
@@ -658,7 +797,7 @@ class RadioActivity : Activity() {
             if (store.getCustomNames().containsKey(station.streamUrl)) parts.add("الاسم الأصلي: " + station.name)
             if (baseIdx >= 0) parts.add("ترتيبها " + (baseIdx + 1) + " من " + total)
             parts.add("القسم: " + sectionTitle)
-            if (station.bitrateKbps > 0) parts.add("الجودة " + station.bitrateKbps + " كيلوبت")
+            parts.addAll(streamInfoParts(station))
             if (station.isMaspero) parts.add("من إذاعات ماسبيرو")
             if (isFav) parts.add("في المفضلة")
             status(parts.joinToString("، "))
@@ -670,10 +809,18 @@ class RadioActivity : Activity() {
             }.isSuccess
             status(if (ok) "اتنسخ رابط البث" else "معرفتش أنسخ الرابط")
         }
+        add("مشاركة رابط المحطة") {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, name)
+                putExtra(Intent.EXTRA_TEXT, name + "\n" + station.streamUrl)
+            }
+            runCatching { startActivity(Intent.createChooser(send, "مشاركة رابط المحطة")) }
+        }
         add("فحص اتصال المحطة") {
             status("بفحص $name...")
             scope.launch {
-                val ok = RadioScanner.isAlive(station)
+                val ok = RadioScanner.isAlive(station, applicationContext)
                 status(if (ok) "$name: الاتصال شغّال" else "$name: المحطة مش بترد دلوقتي")
             }
         }
@@ -681,6 +828,22 @@ class RadioActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("خيارات: $name")
             .setItems(items.toTypedArray()) { _, i -> acts[i]() }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    // نقل محطة لقسم تاني من الأقسام الأساسية (ماسبيرو، الرقمية والخاصة، اللي أضفتها أنت)
+    private fun chooseTargetSection(station: RadioStation) {
+        val current = org.secOf(station)
+        val targets = listOf("masp", "other", "mine").filter { it != current }
+        val labels = targets.map { org.sectionName(it) }
+        AlertDialog.Builder(this)
+            .setTitle("انقل " + station.displayName() + " إلى")
+            .setItems(labels.toTypedArray()) { _, i ->
+                org.moveToSection(station, targets[i])
+                status("اتنقلت " + station.displayName() + " إلى " + labels[i])
+                showList(announce = false)
+            }
             .setNegativeButton("إلغاء", null)
             .show()
     }
@@ -783,41 +946,37 @@ class RadioActivity : Activity() {
 
     private fun showMoreDialog() {
         val scanning = scanJob?.isActive == true
-        val items = arrayOf(
-            "خيارات المحطة المحددة (زي الضغط المطول)",
-            "معلومات المحطة الحالية",
-            "إضافة محطة يدويًا",
-            "حذف محطة من اللي أضفتها",
-            "تحديث القسم الحالي من الإنترنت",
-            "إضافة قائمة M3U برابط",
-            if (scanning) "إيقاف فحص المحطات" else "فحص المحطات اللي مش شغّالة في القسم الحالي",
-            "إرجاع المحطات المخفية (" + store.getHiddenUrls().size + ")",
-            "إيه اللي شغال؟",
-            "آخر محطة سمعتها"
-        )
+        val recording = radioService?.playbackState?.value?.isRecording == true
+        val items = ArrayList<String>()
+        val acts = ArrayList<() -> Unit>()
+        fun add(label: String, fn: () -> Unit) {
+            items.add(label)
+            acts.add(fn)
+        }
+        add("خيارات المحطة المحددة (زي الضغط المطول)") {
+            val st = lastSelected ?: radioService?.currentStation()
+            if (st == null) status("اختار محطة من القائمة الأول") else showStationOptionsDialog(st)
+        }
+        add("معلومات المحطة الحالية") { showStationInfo() }
+        add("بحث في كل المحطات") { showGlobalSearchDialog() }
+        add("إضافة محطة يدويًا") { showAddStationDialog() }
+        add("حذف محطة من اللي أضفتها") { showDeleteUserStationDialog() }
+        add("تحديث القسم الحالي من الإنترنت") { refreshCurrentSection() }
+        add("إضافة قائمة M3U برابط") { showAddM3uDialog() }
+        add(if (scanning) "إيقاف فحص المحطات" else "فحص المحطات اللي مش شغّالة في القسم الحالي") {
+            if (scanning) stopScan() else startScan()
+        }
+        add("إرجاع المحطات المخفية (" + store.getHiddenUrls().size + ")") {
+            store.restoreAllHidden()
+            status("تم استرجاع كل المحطات المخفية")
+            showList(announce = false)
+        }
+        add("إيه اللي شغال؟") { announceNowPlaying() }
+        add("آخر محطة سمعتها") { playLastStation() }
+        if (recording) add("إلغاء التسجيل وحذف الملف") { radioService?.cancelRecording() }
         AlertDialog.Builder(this)
             .setTitle("خيارات أخرى")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> {
-                        val st = lastSelected ?: radioService?.currentStation()
-                        if (st == null) status("اختار محطة من القائمة الأول") else showStationOptionsDialog(st)
-                    }
-                    1 -> showStationInfo()
-                    2 -> showAddStationDialog()
-                    3 -> showDeleteUserStationDialog()
-                    4 -> refreshCurrentSection()
-                    5 -> showAddM3uDialog()
-                    6 -> if (scanning) stopScan() else startScan()
-                    7 -> {
-                        store.restoreAllHidden()
-                        status("تم استرجاع كل المحطات المخفية")
-                        showList(announce = false)
-                    }
-                    8 -> announceNowPlaying()
-                    9 -> playLastStation()
-                }
-            }
+            .setItems(items.toTypedArray()) { _, i -> acts[i]() }
             .setNegativeButton("إلغاء", null)
             .show()
     }
@@ -830,7 +989,7 @@ class RadioActivity : Activity() {
         }
         val parts = ArrayList<String>()
         parts.add(st.displayName())
-        if (st.bitrateKbps > 0) parts.add("الجودة " + st.bitrateKbps + " كيلوبت")
+        parts.addAll(streamInfoParts(st))
         if (st.homepage.isNotBlank()) parts.add("الموقع " + st.homepage)
         if (st.isMaspero) parts.add("من إذاعات ماسبيرو")
         status(parts.joinToString("، "))
@@ -894,10 +1053,11 @@ class RadioActivity : Activity() {
     }
 
     private fun showSleepTimerDialog() {
+        val rem = radioService?.getSleepRemainingSec() ?: 0L
         val labels = arrayOf("15 دقيقة", "30 دقيقة", "45 دقيقة", "60 دقيقة", "90 دقيقة", "إلغاء المؤقت", "وقت مخصص بالدقايق")
         val mins = intArrayOf(15, 30, 45, 60, 90, 0, -1)
         AlertDialog.Builder(this)
-            .setTitle("مؤقت النوم")
+            .setTitle(if (rem > 0) "مؤقت النوم: باقي " + mmss(rem) + " (اختار مدة جديدة أو الغيه)" else "مؤقت النوم")
             .setItems(labels) { _, i ->
                 if (mins[i] == -1) showCustomSleepDialog() else radioService?.setSleepTimer(mins[i])
             }
@@ -968,7 +1128,7 @@ class RadioActivity : Activity() {
             list.map { st ->
                 async {
                     sem.withPermit {
-                        val alive = RadioScanner.isAlive(st)
+                        val alive = RadioScanner.isAlive(st, applicationContext)
                         if (alive) {
                             store.clearDeadUrl(st.streamUrl)
                             ok.incrementAndGet()

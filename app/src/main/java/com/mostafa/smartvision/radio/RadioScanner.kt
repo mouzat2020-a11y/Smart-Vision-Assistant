@@ -1,5 +1,6 @@
 package com.mostafa.smartvision.radio
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -12,15 +13,15 @@ object RadioScanner {
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
 
     /** true = المحطة بترد (الرابط الأساسي أو البديل)، false = مش بترد */
-    suspend fun isAlive(station: RadioStation): Boolean {
-        if (check(station.streamUrl)) return true
+    suspend fun isAlive(station: RadioStation, ctx: Context? = null): Boolean {
+        if (check(station.streamUrl, ctx)) return true
         val fb = station.fallbackUrl
-        return !fb.isNullOrBlank() && fb != station.streamUrl && check(fb)
+        return !fb.isNullOrBlank() && fb != station.streamUrl && check(fb, ctx)
     }
 
-    private suspend fun check(url: String): Boolean {
+    private suspend fun check(url: String, ctx: Context?): Boolean {
         if (MasperoStreamResolver.isPageUrl(url) || MasperoStreamResolver.isExperimentalYoutube(url)) {
-            if (MasperoStreamResolver.resolvePlayableUrl(url).isSuccess) return true
+            if (MasperoStreamResolver.resolvePlayableUrl(url, ctx).isSuccess) return true
             // مشغّلات fastcast بتحتاج متصفح داخلي وقت التشغيل الفعلي، فهنا بنكتفي بإن الصفحة بترد
             return url.contains("fastcast4u.com", ignoreCase = true) && withContext(Dispatchers.IO) { probe(url) }
         }

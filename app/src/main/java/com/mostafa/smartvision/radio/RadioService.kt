@@ -15,8 +15,13 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.mostafa.smartvision.RadioJingle
+import java.io.ByteArrayInputStream
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
@@ -76,7 +81,15 @@ class RadioService : MediaSessionService() {
     private var lastPlayableUrl: String = ""
 
     @Volatile private var recActive = false
+    @Volatile private var recCancel = false
+    @Volatile private var recStopped = false
+    @Volatile private var recBytes = 0L
+    @Volatile private var recConn: HttpURLConnection? = null
+    private var recStartMs = 0L
+    private var recTicker: Runnable? = null
     private var recThread: Thread? = null
+    private var sleepEndMs = 0L
+    private var sleepTicker: Runnable? = null
 
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
@@ -128,6 +141,7 @@ class RadioService : MediaSessionService() {
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                if (webMode) return
                 val station = playlist.getOrNull(currentIndex)
                 val title = station?.displayName().orEmpty()
                 when (state) {
@@ -151,6 +165,7 @@ class RadioService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (webMode) return
                 val station = playlist.getOrNull(currentIndex) ?: return
                 if (player?.playbackState != Player.STATE_READY) return
                 val title = station.displayName()
@@ -165,6 +180,7 @@ class RadioService : MediaSessionService() {
 
             // اسم الأغنية أو البرنامج لو الإذاعة بتبعته مع البث (ICY / ID3)
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                if (webMode) return
                 val station = playlist.getOrNull(currentIndex) ?: return
                 val t = mediaMetadata.title?.toString()?.trim().orEmpty()
                 val a = mediaMetadata.artist?.toString()?.trim().orEmpty()
@@ -175,6 +191,7 @@ class RadioService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (webMode) return
                 val station = playlist.getOrNull(currentIndex) ?: return
                 handleFailure(station)
             }
@@ -219,6 +236,7 @@ class RadioService : MediaSessionService() {
     private fun playStationInternal(station: RadioStation, useFallback: Boolean) {
         resolveJob?.cancel()
         cancelReconnect()
+        RadioJingle.stop()
         player?.stop()
         stopWeb()
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
@@ -230,6 +248,8 @@ class RadioService : MediaSessionService() {
             isPaused = false,
             isBuffering = true,
             nowPlaying = "",
+            playerType = "",
+            streamType = "",
             title = station.displayName(),
             url = station.streamUrl,
             msg = "جاري تجهيز البث لـ ${station.displayName()}..."
@@ -247,6 +267,7 @@ class RadioService : MediaSessionService() {
             resolved.onSuccess { playableUrl ->
                 val exo = player ?: return@onSuccess
                 lastPlayableUrl = playableUrl
+                updateState(playerType = "ExoPlayer", streamType = streamTypeOf(playableUrl))
                 val item = MediaItem.Builder()
                     .setUri(playableUrl)
                     .setMediaMetadata(
@@ -272,6 +293,7 @@ class RadioService : MediaSessionService() {
     }
 
     private fun handleFailure(station: RadioStation) {
+        if (playlist.getOrNull(currentIndex)?.id != station.id) return
         if (!usingFallback && !station.fallbackUrl.isNullOrBlank() && station.fallbackUrl != station.streamUrl) {
             usingFallback = true
             updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "بجرب الرابط البديل لـ ${station.displayName()}...")
@@ -282,6 +304,7 @@ class RadioService : MediaSessionService() {
     }
 
     private fun scheduleReconnect(station: RadioStation, reason: String? = null) {
+        if (playlist.getOrNull(currentIndex)?.id != station.id) return
         cancelReconnect()
         if (reconnectAttempts >= MAX_RECONNECTS) {
             store.markDeadUrl(station.streamUrl)
@@ -362,28 +385,75 @@ class RadioService : MediaSessionService() {
     fun stopPlayback() {
         resolveJob?.cancel()
         cancelReconnect()
-        recActive = false
+        stopRecording()
         player?.stop()
         stopWeb()
+        clearSleep()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        updateState(isPlaying = false, isPaused = false, isBuffering = false, isRecording = false, msg = "تم إيقاف الراديو")
+        updateState(isPlaying = false, isPaused = false, isBuffering = false, isRecording = false, playerType = "", streamType = "", msg = "تم إيقاف الراديو")
     }
 
     fun setSleepTimer(minutes: Int) {
         sleepRunnable?.let { mainHandler.removeCallbacks(it) }
         sleepRunnable = null
+        stopSleepTicker()
         store.setSleepTimerMinutes(minutes)
         if (minutes <= 0) {
-            updateState(msg = "تم إلغاء مؤقت النوم")
+            sleepEndMs = 0L
+            updateState(sleepRemainingMin = 0, msg = "تم إلغاء مؤقت النوم")
             return
         }
+        sleepEndMs = System.currentTimeMillis() + minutes * 60_000L
         val r = Runnable {
             stopPlayback()
             updateState(msg = "انتهى مؤقت النوم وتوقف البث")
         }
         sleepRunnable = r
         mainHandler.postDelayed(r, minutes * 60_000L)
-        updateState(msg = "سيتوقف البث تلقائياً بعد $minutes دقيقة")
+        startSleepTicker()
+        updateState(msg = "سيتوقف البث تلقائيًا بعد $minutes دقيقة")
+    }
+
+    /** الوقت المتبقي لمؤقت النوم بالثواني (0 لو مفيش مؤقت) */
+    fun getSleepRemainingSec(): Long =
+        if (sleepEndMs <= 0L) 0L else maxOf(0L, (sleepEndMs - System.currentTimeMillis()) / 1000L)
+
+    private fun clearSleep() {
+        sleepRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepRunnable = null
+        stopSleepTicker()
+        sleepEndMs = 0L
+        updateState(sleepRemainingMin = 0)
+    }
+
+    private fun startSleepTicker() {
+        stopSleepTicker()
+        val r = object : Runnable {
+            override fun run() {
+                val rem = sleepEndMs - System.currentTimeMillis()
+                if (sleepEndMs <= 0L || rem <= 0L) return
+                updateState(sleepRemainingMin = ((rem + 59_999L) / 60_000L).toInt())
+                mainHandler.postDelayed(this, 30_000L)
+            }
+        }
+        sleepTicker = r
+        mainHandler.post(r)
+    }
+
+    private fun stopSleepTicker() {
+        sleepTicker?.let { mainHandler.removeCallbacks(it) }
+        sleepTicker = null
+    }
+
+    private fun streamTypeOf(url: String): String {
+        val low = url.lowercase()
+        return when {
+            low.contains(".m3u8") -> "HLS"
+            low.contains(".ogg") || low.contains(".opus") -> "OGG"
+            low.contains(".aac") -> "AAC"
+            low.contains(".mp3") -> "MP3"
+            else -> "بث مباشر"
+        }
     }
 
     // ---------------- الجزيرة: تشغيل عن طريق متصفح داخلي (نفس طريقة إضافة الـ Lua) ----------------
@@ -407,7 +477,7 @@ class RadioService : MediaSessionService() {
         webStall = 0
         webLastT = -1.0
         val gen = ++webGen
-        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "جاري الاتصال بـ ${station.displayName()}...")
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, playerType = "WebView", streamType = "HLS", msg = "جاري الاتصال بـ ${station.displayName()}...")
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "smartvision:radioweb")
@@ -422,6 +492,16 @@ class RadioService : MediaSessionService() {
             st.mediaPlaybackRequiresUserGesture = false
             st.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             st.userAgentString = WEB_UA
+            st.allowFileAccess = false
+            st.allowContentAccess = false
+            // بنسمح بس بمكتبة hls.js من cdnjs وبسيرفرات الجزيرة، وأي طلب تاني بيتمنع
+            view.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(v: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val host = request?.url?.host.orEmpty()
+                    val ok = host.isEmpty() || host == "cdnjs.cloudflare.com" || host.endsWith("getaj.net") || host.endsWith("aljazeera.net")
+                    return if (ok) null else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+            }
             val safe = url.replace(Regex("[\"'<>\\s\\\\]"), "")
             view.loadDataWithBaseURL("https://www.aljazeera.net/", WEB_HTML.replace("__SRC__", safe), "text/html", "UTF-8", null)
         } catch (e: Exception) {
@@ -526,8 +606,46 @@ class RadioService : MediaSessionService() {
         if (recActive) stopRecording() else startRecording()
     }
 
+    /** إيقاف التسجيل وحفظ الملف */
     private fun stopRecording() {
+        if (!recActive) return
+        recStopped = true
         recActive = false
+        val c = recConn
+        if (c != null) {
+            // نقفل الاتصال في خيط تاني (مش خيط الشاشة) عشان القراءة توقف فورًا من غير ما نستنى readTimeout
+            Thread {
+                try {
+                    c.disconnect()
+                } catch (e: Exception) {
+                }
+            }.start()
+        }
+    }
+
+    /** إلغاء التسجيل وحذف الملف المؤقت فورًا */
+    fun cancelRecording() {
+        if (!recActive) return
+        recCancel = true
+        stopRecording()
+    }
+
+    private fun startRecTicker() {
+        stopRecTicker()
+        val r = object : Runnable {
+            override fun run() {
+                if (!recActive) return
+                updateState(recSeconds = (System.currentTimeMillis() - recStartMs) / 1000L, recMb = recBytes / 1048576.0)
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+        recTicker = r
+        mainHandler.post(r)
+    }
+
+    private fun stopRecTicker() {
+        recTicker?.let { mainHandler.removeCallbacks(it) }
+        recTicker = null
     }
 
     private fun startRecording() {
@@ -547,16 +665,21 @@ class RadioService : MediaSessionService() {
             return
         }
         recActive = true
-        updateState(isRecording = true, msg = "بدأ التسجيل: ${station.displayName()}")
+        recCancel = false
+        recStopped = false
+        recBytes = 0L
+        recStartMs = System.currentTimeMillis()
+        updateState(isRecording = true, recSeconds = 0L, recMb = 0.0, msg = "بدأ التسجيل: ${station.displayName()}")
+        startRecTicker()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val baseName = station.displayName().replace(Regex("[^\\p{L}\\p{N}]+"), "_").trim('_').take(40).ifBlank { "radio" } + "_" + stamp
 
         recThread = Thread {
-            var total = 0L
             var error: String? = null
             var savedAs = ""
             try {
                 val conn = URL(url).openConnection() as HttpURLConnection
+                recConn = conn
                 conn.connectTimeout = 15_000
                 conn.readTimeout = 20_000
                 conn.instanceFollowRedirects = true
@@ -579,30 +702,42 @@ class RadioService : MediaSessionService() {
                             val n = input.read(buf)
                             if (n < 0) break
                             sink.out.write(buf, 0, n)
-                            total += n
+                            recBytes += n
                         }
                     }
+                } catch (e: Exception) {
+                    if (!recStopped) throw e
                 } finally {
                     runCatching { sink.out.flush(); sink.out.close() }
-                    sink.finish()
-                    conn.disconnect()
+                    if (recCancel) sink.discard() else sink.finish()
+                    try {
+                        conn.disconnect()
+                    } catch (e: Exception) {
+                    }
+                    recConn = null
                 }
             } catch (e: Exception) {
-                error = e.message ?: "خطأ في الاتصال"
+                if (!recStopped) error = e.message ?: "خطأ في الاتصال"
             }
             recActive = false
-            val mb = String.format(Locale.US, "%.1f", total / 1048576.0)
+            val cancelled = recCancel
+            val bytes = recBytes
+            val mb = String.format(Locale.US, "%.1f", bytes / 1048576.0)
             mainHandler.post {
+                stopRecTicker()
                 updateState(
                     isRecording = false,
-                    msg = if (total > 0) "تم حفظ التسجيل ($mb ميجابايت) في مجلد Music/RadioRecordings باسم $savedAs"
+                    recSeconds = 0L,
+                    recMb = 0.0,
+                    msg = if (cancelled) "اتلغى التسجيل واتحذف الملف"
+                    else if (bytes > 0) "تم حفظ التسجيل ($mb ميجابايت) في مجلد Music/RadioRecordings باسم $savedAs"
                     else "فشل التسجيل: ${error ?: "مفيش بيانات وصلت"}"
                 )
             }
         }.also { it.start() }
     }
 
-    private class Sink(val out: OutputStream, val finish: () -> Unit)
+    private class Sink(val out: OutputStream, val finish: () -> Unit, val discard: () -> Unit)
 
     private fun openRecordingSink(fileName: String, mime: String): Sink {
         if (Build.VERSION.SDK_INT >= 29) {
@@ -615,13 +750,18 @@ class RadioService : MediaSessionService() {
             val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("تعذر إنشاء ملف التسجيل")
             val out = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("تعذر فتح ملف التسجيل")
-            return Sink(out) {
-                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                runCatching { contentResolver.update(uri, done, null, null) }
-            }
+            return Sink(
+                out,
+                {
+                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    runCatching { contentResolver.update(uri, done, null, null) }
+                },
+                { runCatching { contentResolver.delete(uri, null, null) } }
+            )
         }
         val dir = File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "RadioRecordings").apply { mkdirs() }
-        return Sink(File(dir, fileName).outputStream()) { }
+        val f = File(dir, fileName)
+        return Sink(f.outputStream(), { }, { runCatching { f.delete() } })
     }
 
     // ---------------- الحالة والإشعار ----------------
@@ -632,6 +772,11 @@ class RadioService : MediaSessionService() {
         isBuffering: Boolean = _playbackState.value.isBuffering,
         isRecording: Boolean = _playbackState.value.isRecording,
         nowPlaying: String = _playbackState.value.nowPlaying,
+        recSeconds: Long = _playbackState.value.recSeconds,
+        recMb: Double = _playbackState.value.recMb,
+        sleepRemainingMin: Int = _playbackState.value.sleepRemainingMin,
+        playerType: String = _playbackState.value.playerType,
+        streamType: String = _playbackState.value.streamType,
         title: String = _playbackState.value.currentTitle,
         url: String = _playbackState.value.currentUrl,
         msg: String = _playbackState.value.statusMessage
@@ -642,11 +787,18 @@ class RadioService : MediaSessionService() {
             isBuffering = isBuffering,
             isRecording = isRecording,
             nowPlaying = nowPlaying,
+            recSeconds = recSeconds,
+            recMb = recMb,
+            sleepRemainingMin = sleepRemainingMin,
+            playerType = playerType,
+            streamType = streamType,
             currentTitle = title,
             currentUrl = url,
             statusMessage = msg
         )
     }
+
+    // ---------------- الإشعار ----------------
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -702,6 +854,8 @@ class RadioService : MediaSessionService() {
     override fun onDestroy() {
         stopWeb()
         recActive = false
+        stopRecTicker()
+        stopSleepTicker()
         sleepRunnable?.let { mainHandler.removeCallbacks(it) }
         cancelReconnect()
         serviceScope.cancel()
