@@ -143,6 +143,17 @@ class RadioService : MediaSessionService() {
                 updateNotification(title, isPlaying)
             }
 
+            // اسم الأغنية أو البرنامج لو الإذاعة بتبعته مع البث (ICY / ID3)
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                val station = playlist.getOrNull(currentIndex) ?: return
+                val t = mediaMetadata.title?.toString()?.trim().orEmpty()
+                val a = mediaMetadata.artist?.toString()?.trim().orEmpty()
+                val parts = ArrayList<String>()
+                if (t.isNotEmpty() && t != station.displayName() && t != APP_TAG) parts.add(t)
+                if (a.isNotEmpty() && a != APP_TAG && a != t) parts.add(a)
+                if (parts.isNotEmpty()) updateState(nowPlaying = parts.joinToString(" - "))
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val station = playlist.getOrNull(currentIndex) ?: return
                 handleFailure(station)
@@ -191,10 +202,12 @@ class RadioService : MediaSessionService() {
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
 
         store.setLastPlayedUrl(station.streamUrl)
+        store.setLastStation(station)
         updateState(
             isPlaying = false,
             isPaused = false,
             isBuffering = true,
+            nowPlaying = "",
             title = station.displayName(),
             url = station.streamUrl,
             msg = "جاري تجهيز البث لـ ${station.displayName()}..."
@@ -211,7 +224,7 @@ class RadioService : MediaSessionService() {
                     .setMediaMetadata(
                         MediaMetadata.Builder()
                             .setTitle(station.displayName())
-                            .setArtist("Smart Vision Assistant")
+                            .setArtist(APP_TAG)
                             .build()
                     )
                     .build()
@@ -431,6 +444,7 @@ class RadioService : MediaSessionService() {
         isPaused: Boolean = _playbackState.value.isPaused,
         isBuffering: Boolean = _playbackState.value.isBuffering,
         isRecording: Boolean = _playbackState.value.isRecording,
+        nowPlaying: String = _playbackState.value.nowPlaying,
         title: String = _playbackState.value.currentTitle,
         url: String = _playbackState.value.currentUrl,
         msg: String = _playbackState.value.statusMessage
@@ -440,6 +454,7 @@ class RadioService : MediaSessionService() {
             isPaused = isPaused,
             isBuffering = isBuffering,
             isRecording = isRecording,
+            nowPlaying = nowPlaying,
             currentTitle = title,
             currentUrl = url,
             statusMessage = msg
@@ -513,6 +528,7 @@ class RadioService : MediaSessionService() {
         const val CHANNEL_ID = "smart_vision_radio_channel"
         const val NOTIFICATION_ID = 4076
         const val MAX_RECONNECTS = 15
+        private const val APP_TAG = "Smart Vision Assistant"
         const val ACTION_LOCAL_BIND = "com.mostafa.smartvision.radio.LOCAL_BIND"
         const val ACTION_TOGGLE = "com.mostafa.smartvision.radio.ACTION_TOGGLE"
         const val ACTION_NEXT = "com.mostafa.smartvision.radio.ACTION_NEXT"

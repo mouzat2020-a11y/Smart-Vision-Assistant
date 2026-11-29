@@ -22,6 +22,12 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -49,6 +55,8 @@ class RadioActivity : Activity() {
     private var sectionTitle = "إذاعات ماسبيرو"
     private var displayed: List<RadioStation> = emptyList()
     private var lastSelected: RadioStation? = null
+    private var scanJob: Job? = null
+    private var lastStatusMsg = ""
 
     private var tvStations: List<RadioStation> = emptyList()
     private var egDirectory: List<RadioStation> = emptyList()
@@ -197,6 +205,11 @@ class RadioActivity : Activity() {
         c3.addView(actionButton("إيقاف تام", "إيقاف البث نهائياً وإغلاق الإشعار") { radioService?.stopPlayback() }, weighted())
         root.addView(c3)
 
+        val c4 = horizontalRow()
+        c4.addView(actionButton("إيه اللي شغال؟", "اعرف اسم البرنامج أو الأغنية اللي شغالة دلوقتي") { announceNowPlaying() }, weighted())
+        c4.addView(actionButton("آخر محطة سمعتها", "تشغيل آخر محطة سمعتها على طول") { playLastStation() }, weighted())
+        root.addView(c4)
+
         setContentView(root)
     }
 
@@ -218,7 +231,10 @@ class RadioActivity : Activity() {
         val srv = radioService ?: return
         scope.launch {
             srv.playbackState.collectLatest { state ->
-                statusView.text = state.statusMessage
+                if (state.statusMessage != lastStatusMsg) {
+                    lastStatusMsg = state.statusMessage
+                    statusView.text = state.statusMessage
+                }
                 btnPlayPause.text = if (state.isPlaying) "إيقاف مؤقت" else "تشغيل"
                 btnRecord.text = if (state.isRecording) "إيقاف التسجيل" else "تسجيل"
             }
@@ -534,10 +550,12 @@ class RadioActivity : Activity() {
     }
 
     private fun showMoreDialog() {
+        val scanning = scanJob?.isActive == true
         val items = arrayOf(
             "تحديث القسم الحالي من الإنترنت",
             "إضافة قائمة M3U برابط",
-            "استعادة كل المحطات المخفية"
+            "استعادة كل المحطات المخفية",
+            if (scanning) "إيقاف فحص المحطات" else "فحص المحطات اللي مش شغّالة في القسم الحالي"
         )
         AlertDialog.Builder(this)
             .setTitle("المزيد")
@@ -550,6 +568,7 @@ class RadioActivity : Activity() {
                         status("تم استرجاع كل المحطات المخفية")
                         showList(announce = false)
                     }
+                    3 -> if (scanning) stopScan() else startScan()
                 }
             }
             .setNegativeButton("إلغاء", null)
@@ -597,13 +616,102 @@ class RadioActivity : Activity() {
     }
 
     private fun showSleepTimerDialog() {
-        val labels = arrayOf("15 دقيقة", "30 دقيقة", "45 دقيقة", "60 دقيقة", "90 دقيقة", "إلغاء المؤقت")
-        val mins = intArrayOf(15, 30, 45, 60, 90, 0)
+        val labels = arrayOf("15 دقيقة", "30 دقيقة", "45 دقيقة", "60 دقيقة", "90 دقيقة", "إلغاء المؤقت", "وقت مخصص بالدقايق")
+        val mins = intArrayOf(15, 30, 45, 60, 90, 0, -1)
         AlertDialog.Builder(this)
             .setTitle("مؤقت النوم")
-            .setItems(labels) { _, i -> radioService?.setSleepTimer(mins[i]) }
+            .setItems(labels) { _, i ->
+                if (mins[i] == -1) showCustomSleepDialog() else radioService?.setSleepTimer(mins[i])
+            }
             .setNegativeButton("إلغاء", null)
             .show()
+    }
+
+    private fun showCustomSleepDialog() {
+        val input = EditText(this).apply {
+            hint = "عدد الدقايق"
+            contentDescription = "اكتب عدد الدقايق قبل ما الراديو يقف لوحده"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        AlertDialog.Builder(this)
+            .setTitle("مؤقت النوم بوقت مخصص")
+            .setView(input)
+            .setPositiveButton("ضبط") { _, _ ->
+                val m = input.text.toString().trim().toIntOrNull()
+                if (m == null || m < 1 || m > 720) {
+                    status("اكتب رقم من 1 لـ 720 دقيقة")
+                } else {
+                    radioService?.setSleepTimer(m)
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    // ---------------- إيه اللي شغال؟ وآخر محطة ----------------
+
+    private fun announceNowPlaying() {
+        val st = radioService?.playbackState?.value
+        if (st == null || st.currentTitle.isBlank() || !(st.isPlaying || st.isPaused)) {
+            status("مفيش محطة شغالة دلوقتي")
+            return
+        }
+        status(
+            if (st.nowPlaying.isNotBlank()) "${st.currentTitle}: شغال دلوقتي ${st.nowPlaying}"
+            else "${st.currentTitle}: الإذاعة دي مش بتبعت اسم البرنامج أو الأغنية"
+        )
+    }
+
+    private fun playLastStation() {
+        val st = store.getLastStation()
+        if (st == null) {
+            status("لسه ما سمعتش أي محطة")
+            return
+        }
+        lastSelected = st
+        val idx = displayed.indexOfFirst { it.streamUrl == st.streamUrl }
+        if (idx >= 0) radioService?.setQueueAndPlay(displayed, idx) else radioService?.setQueueAndPlay(listOf(st), 0)
+    }
+
+    // ---------------- فحص المحطات ----------------
+
+    private fun startScan() {
+        val list = displayed.take(400)
+        if (list.isEmpty()) {
+            status("مفيش محطات في القسم ده تتفحص")
+            return
+        }
+        status("بدأ فحص ${list.size} محطة، ممكن ياخد دقايق. تقدر توقفه من زر المزيد")
+        scanJob = scope.launch {
+            val sem = Semaphore(8)
+            val done = AtomicInteger(0)
+            val ok = AtomicInteger(0)
+            val total = list.size
+            list.map { st ->
+                async {
+                    sem.withPermit {
+                        val alive = RadioScanner.isAlive(st)
+                        if (alive) {
+                            store.clearDeadUrl(st.streamUrl)
+                            ok.incrementAndGet()
+                        } else {
+                            store.markDeadUrl(st.streamUrl)
+                        }
+                        val d = done.incrementAndGet()
+                        if (d % 25 == 0 && d < total) status("اتفحص $d من $total")
+                    }
+                }
+            }.awaitAll()
+            status("خلص الفحص: ${ok.get()} شغّالة و${total - ok.get()} لا تعمل. اللي لا تعمل اتعلّمت في القائمة")
+            showList(announce = false)
+        }
+    }
+
+    private fun stopScan() {
+        scanJob?.cancel()
+        scanJob = null
+        status("تم إيقاف الفحص")
+        showList(announce = false)
     }
 
     // ---------------- مساعدات ----------------

@@ -62,6 +62,7 @@ data class PlaybackState(
     val isPaused: Boolean = false,
     val isBuffering: Boolean = false,
     val isRecording: Boolean = false,
+    val nowPlaying: String = "",
     val currentTitle: String = "",
     val currentUrl: String = "",
     val statusMessage: String = "جاهز"

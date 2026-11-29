@@ -135,6 +135,13 @@ class RadioStore(context: Context) {
         prefs.edit().putString("custom_m3u_json", arr.toString()).apply()
     }
 
+    // ---------- آخر محطة اتشغلت (بتفاصيلها، عشان زر "آخر محطة سمعتها") ----------
+    fun getLastStation(): RadioStation? = readStations("last_station_json").firstOrNull()
+
+    fun setLastStation(st: RadioStation) {
+        writeStations("last_station_json", listOf(st))
+    }
+
     // ---------- مساعدات داخلية ----------
     private fun readStations(key: String): List<RadioStation> {
         val raw = prefs.getString(key, null) ?: return emptyList()
