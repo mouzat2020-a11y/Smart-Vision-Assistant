@@ -88,10 +88,37 @@ class VideoActivity : Activity() {
         p.bottomButton("رجوع") { finish() }
 
         if (savedInstanceState == null) {
-            when (intent.getStringExtra("action") ?: "") {
-                "pick" -> pickVideo()
-                "last" -> showLast()
+            if (intent.action == Intent.ACTION_SEND) {
+                handleShared(intent)
+            } else {
+                when (intent.getStringExtra("action") ?: "") {
+                    "pick" -> pickVideo()
+                    "last" -> showLast()
+                }
             }
+        }
+    }
+
+    // رابط جاي من زر "مشاركة" في تطبيق يوتيوب (أو أي تطبيق تاني): نملّي الحقل ونسأل على نوع الوصف مباشرة
+    private fun handleShared(i: Intent) {
+        val t = (i.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: "").toString().trim()
+        if (t.isEmpty()) {
+            status.text = "المشاركة وصلت فاضية. جرّب تشارك رابط فيديو يوتيوب تاني."
+            return
+        }
+        val url = VideoAi.parseYoutube(t)
+        if (url == null) {
+            val m = VideoAi.badLinkMessage(t)
+            linkBox.setText(t.take(500))
+            status.text = m
+            Ui.message(this, "الرابط غير صالح", m)
+            return
+        }
+        linkBox.setText(url)
+        if (!needKey()) return
+        status.text = "وصلني رابط فيديو يوتيوب. اختار وصف تفصيلي أو ملخص سريع."
+        Ui.choose(this, "إزاي تحب أوصفلك فيديو يوتيوب؟", listOf("وصف تفصيلي", "ملخص سريع")) { n ->
+            startLink(if (n == 1) VideoAi.MODE_SUMMARY else VideoAi.MODE_DETAIL)
         }
     }
 
