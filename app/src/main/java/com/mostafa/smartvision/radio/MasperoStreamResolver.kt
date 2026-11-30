@@ -18,6 +18,10 @@ object MasperoStreamResolver {
     private const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
+    // نفس هوية الطلبات اللي بتستخدمها إضافة الـ Lua مع Dailymotion
+    private const val META_UA =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+
     private data class CachedLink(val resolvedUrl: String, val timestampMs: Long)
 
     private val resolvedCache = ConcurrentHashMap<String, CachedLink>()
@@ -34,6 +38,46 @@ object MasperoStreamResolver {
             l.contains("dailymotion.com/video/") ||
             l.contains("dailymotion.com/embed/video/") ||
             l.contains("dai.ly/")
+    }
+
+    // صفحات ماسبيرو وراديو مصر: بتتحل زي إضافة الـ Lua (معرّف محفوظ، ثم المتصفح الداخلي، ثم الصفحة)
+    private fun isMaspPage(url: String): Boolean {
+        val l = url.lowercase()
+        return l.contains("maspero.eg/stream/") || l.contains("radiomasr.net/live")
+    }
+
+    // معرّفات Dailymotion بتتحفظ على الجهاز عشان تفضل موجودة بعد قفل التطبيق (زي الإضافة بالظبط)
+    private fun idPrefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("masp_dm_ids", Context.MODE_PRIVATE)
+
+    private fun getSavedId(ctx: Context?, url: String): String? {
+        savedDailymotionIds[url]?.let { return it }
+        val fromDisk = ctx?.let { idPrefs(it).getString(url, null) }
+        if (!fromDisk.isNullOrBlank()) {
+            savedDailymotionIds[url] = fromDisk
+            return fromDisk
+        }
+        return null
+    }
+
+    private fun saveId(ctx: Context?, url: String, id: String) {
+        savedDailymotionIds[url] = id
+        if (ctx != null) idPrefs(ctx).edit().putString(url, id).apply()
+    }
+
+    // اللي بتقبله صفحة ماسبيرو في المتصفح الداخلي: معرّف Dailymotion بس (راديو مصر ممكن كمان رابط بث مباشر)
+    private fun acceptMasp(url: String, html: String): String? {
+        val id = extractDailymotionIdFromHtml(html)
+        if (id != null) return "DM:$id"
+        if (url.contains("radiomasr.net", ignoreCase = true)) {
+            val urlRegex = Regex("""https?://[^\s"'<>\\]+""")
+            for (m in urlRegex.findAll(html)) {
+                val low = m.value.lowercase()
+                if (low.contains(".m3u8") || low.contains(".mp3") || low.contains(".aac") ||
+                    low.contains("radio.co") || low.contains("radiojar")
+                ) return "URL:" + m.value
+            }
+        }
+        return null
     }
 
     fun isExperimentalYoutube(url: String): Boolean {
@@ -61,6 +105,66 @@ object MasperoStreamResolver {
         }
 
         runCatching {
+            if (isMaspPage(url)) {
+                val errs = ArrayList<String>()
+                // 1) المعرّف المحفوظ: أسرع طريق وبيتخطى الصفحة
+                val saved = getSavedId(ctx, url)
+                if (saved != null) {
+                    val dmUrl = fetchDailymotionHls(saved, url)
+                    if (dmUrl != null) {
+                        resolvedCache[url] = CachedLink(dmUrl, now)
+                        return@runCatching dmUrl
+                    }
+                    errs.add("المعرّف المحفوظ مرضيش")
+                }
+                // 2) المتصفح الداخلي: بيفتح الصفحة ويقرا معرّف الفيديو بعد ما الجافاسكريبت يشتغل
+                if (ctx != null) {
+                    val found = webViewHtml(ctx, url) { h -> acceptMasp(url, h) }
+                    if (found != null) {
+                        if (found.startsWith("DM:")) {
+                            val id = found.substring(3)
+                            val dmUrl = fetchDailymotionHls(id, url)
+                            if (dmUrl != null) {
+                                saveId(ctx, url, id)
+                                resolvedCache[url] = CachedLink(dmUrl, now)
+                                return@runCatching dmUrl
+                            }
+                            errs.add("Dailymotion مرضيش يجهّز البث ($id)")
+                        } else {
+                            val direct = found.substring(4)
+                            resolvedCache[url] = CachedLink(direct, now)
+                            return@runCatching direct
+                        }
+                    } else {
+                        errs.add("المتصفح الداخلي ما لقيش الفيديو")
+                    }
+                }
+                // 3) آخر محاولة: تحميل الصفحة مباشرة بهيدرز المتصفح
+                try {
+                    val html = cleanHtml(httpGet(url, referer = null, page = true, fast = true))
+                    val id = extractDailymotionIdFromHtml(html)
+                    if (id != null) {
+                        val dmUrl = fetchDailymotionHls(id, url)
+                        if (dmUrl != null) {
+                            saveId(ctx, url, id)
+                            resolvedCache[url] = CachedLink(dmUrl, now)
+                            return@runCatching dmUrl
+                        }
+                        errs.add("Dailymotion مرضيش يجهّز البث ($id)")
+                    } else {
+                        val direct = extractDirectMediaFromHtml(html, url)
+                        if (direct != null) {
+                            resolvedCache[url] = CachedLink(direct, now)
+                            return@runCatching direct
+                        }
+                        errs.add("الصفحة مفيهاش رابط بث")
+                    }
+                } catch (e: Exception) {
+                    errs.add("الصفحة: " + (e.message ?: "خطأ"))
+                }
+                throw IllegalStateException(errs.joinToString(" | "))
+            }
+
             val directDmId = extractDailymotionIdFromUrl(url) ?: savedDailymotionIds[url]
             if (directDmId != null) {
                 val dmUrl = fetchDailymotionHls(directDmId, url)
@@ -73,7 +177,7 @@ object MasperoStreamResolver {
             // 1) محاولة سريعة: تحميل الصفحة وقراءة الرابط منها
             var staticErr = ""
             val html = try {
-                cleanHtml(httpGet(url, referer = null))
+                cleanHtml(httpGet(url, referer = null, page = true))
             } catch (e: Exception) {
                 staticErr = e.message ?: "خطأ في تحميل الصفحة"
                 ""
@@ -257,7 +361,7 @@ object MasperoStreamResolver {
         val anyUrlRegex = Regex(""""url"\s*:\s*"([^"]+)"""")
 
         for ((metaUrl, ref) in attempts) {
-            val raw = runCatching { httpGet(metaUrl, ref) }.getOrNull() ?: continue
+            val raw = runCatching { httpGetRetry(metaUrl, ref) }.getOrNull() ?: continue
             val cleaned = cleanHtml(raw)
             val autoMatch = autoRegex.find(cleaned)?.groupValues?.getOrNull(1)
             if (!autoMatch.isNullOrBlank()) return autoMatch
@@ -270,16 +374,29 @@ object MasperoStreamResolver {
         return null
     }
 
-    private fun httpGet(targetUrl: String, referer: String?): String {
+    // طلبات الصفحات بتبعت هيدرز المتصفح (زي الإضافة)، وطلبات بيانات Dailymotion بتبعت Referer وOrigin
+    private fun httpGet(targetUrl: String, referer: String?, page: Boolean = false, fast: Boolean = false): String {
         val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 12_000
-            readTimeout = 20_000
+            connectTimeout = if (page && fast) 6_000 else if (page) 15_000 else 12_000
+            readTimeout = if (page && fast) 8_000 else if (page) 25_000 else 20_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", BROWSER_UA)
-            setRequestProperty("Accept-Language", "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7")
-            if (referer != null) {
-                setRequestProperty("Referer", referer)
-                setRequestProperty("Origin", referer.removeSuffix("/"))
+            if (page) {
+                setRequestProperty("User-Agent", BROWSER_UA)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7")
+                setRequestProperty("Upgrade-Insecure-Requests", "1")
+                setRequestProperty("Sec-Fetch-Dest", "document")
+                setRequestProperty("Sec-Fetch-Mode", "navigate")
+                setRequestProperty("Sec-Fetch-Site", "none")
+                setRequestProperty("Sec-Fetch-User", "?1")
+            } else {
+                setRequestProperty("User-Agent", META_UA)
+                setRequestProperty("Accept-Language", "ar,en;q=0.8")
+                if (referer != null) {
+                    setRequestProperty("Referer", referer)
+                    val origin = Regex("^(https?://[^/]+)").find(referer)?.groupValues?.getOrNull(1) ?: referer.removeSuffix("/")
+                    setRequestProperty("Origin", origin)
+                }
             }
         }
         try {
@@ -289,6 +406,22 @@ object MasperoStreamResolver {
         } finally {
             conn.disconnect()
         }
+    }
+
+    // محاولتين لو حصل خطأ شبكة أو خطأ سيرفر (5xx)، وبدون إعادة لو الرد 4xx (زي الإضافة)
+    private fun httpGetRetry(targetUrl: String, referer: String?): String {
+        var last: Exception? = null
+        for (a in 1..2) {
+            try {
+                return httpGet(targetUrl, referer)
+            } catch (e: Exception) {
+                last = e
+                val code = Regex("HTTP (\\d+)").find(e.message ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (code != null && code < 500) break
+                if (a < 2) Thread.sleep(1200L)
+            }
+        }
+        throw last ?: IllegalStateException("خطأ في الاتصال")
     }
 
     private fun cleanHtml(raw: String): String =
