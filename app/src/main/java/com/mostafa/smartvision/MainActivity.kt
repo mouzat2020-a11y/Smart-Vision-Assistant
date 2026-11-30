@@ -59,6 +59,11 @@ class MainActivity : Activity() {
         Pair("seating", "ابحث عن الكراسي والمقاعد")
     )
 
+    private object TabJingle {
+        fun playVision() {}
+        fun playAudio() {}
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
