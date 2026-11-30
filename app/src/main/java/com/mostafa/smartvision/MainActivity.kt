@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 class MainActivity : Activity() {
     private lateinit var page: Page
     private val tabButtons = ArrayList<Button>()
-    private val tabNames = listOf("الصور", "المساعدات والكتابة", "الصوت", "الأخبار", "الراديو والقنوات")
+    private val tabNames = listOf("الصور", "المساعدات والكتابة", "الصوت", "الأخبار", "الراديو والقنوات", "الفيديو")
 
     private val imageTools = listOf(
         Pair("currency", "التعرف على العملات الورقية"),
@@ -41,8 +41,8 @@ class MainActivity : Activity() {
         Pair("translate", "ترجمة النص الموجود داخل صورة")
     )
 
-    // أيقونة لكل تبويب (الصور، المساعدات والكتابة، الصوت، الأخبار)
-    private val tabIcons = listOf(R.drawable.tab_images, R.drawable.tab_help, R.drawable.tab_audio, R.drawable.tab_news, R.drawable.tab_radio)
+    // أيقونة لكل تبويب (الصور، المساعدات والكتابة، الصوت، الأخبار، الراديو، الفيديو)
+    private val tabIcons = listOf(R.drawable.tab_images, R.drawable.tab_help, R.drawable.tab_audio, R.drawable.tab_news, R.drawable.tab_radio, R.drawable.tab_video)
 
     private val dailyTools = listOf(
         Pair("find", "ابحث عن شيء في المكان"),
@@ -77,25 +77,29 @@ class MainActivity : Activity() {
 
     private fun build() {
         page = Page(this, "المساعد البصري الذكي")
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        // التبويبات في صفين ثابتين (3 في كل صف) من غير تمرير، عشان قارئ الشاشة يشوف كل التبويبات دايمًا بنفس الترتيب
+        val rows = listOf(LinearLayout(this), LinearLayout(this))
+        for (r in rows) {
+            r.orientation = LinearLayout.HORIZONTAL
+            r.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
         for (i in tabNames.indices) {
             val b = Button(this)
             b.text = tabNames[i]
             b.isAllCaps = false
-            b.textSize = 15f
+            b.textSize = 14f
             // الأيقونة فوق اسم التبويب للعين فقط، والنص والوصف الصوتي زي ما هم
             val icon = resources.getDrawable(tabIcons[i], theme)
-            val sz = (36 * resources.displayMetrics.density).toInt()
+            val sz = (28 * resources.displayMetrics.density).toInt()
             icon.setBounds(0, 0, sz, sz)
             b.setCompoundDrawablesRelative(null, icon, null, null)
             b.compoundDrawablePadding = (4 * resources.displayMetrics.density).toInt()
             b.setOnClickListener { showTab(i) }
-            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            rows[i / 3].addView(b, LinearLayout.LayoutParams(0, -2, 1f))
             tabButtons.add(b)
         }
-        page.bottom.addView(row)
+        page.bottom.addView(rows[0])
+        page.bottom.addView(rows[1])
 
         // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، مؤقت النوم (فوق أزرار التبويبات)
         radioBar = LinearLayout(this)
@@ -364,7 +368,7 @@ class MainActivity : Activity() {
             page.button("مساعدة: شرح قارئ الأخبار") {
                 startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
             }
-        } else {
+        } else if (i == 4) {
             page.section("الراديو والقنوات")
             page.button("إذاعات ماسبيرو") { openRadio("masp") }
             page.button("المحطات الرقمية والخاصة (الباقي)") { openRadio("other") }
@@ -374,7 +378,20 @@ class MainActivity : Activity() {
             page.button("الإذاعات العربية (حسب القسم والدولة)") { openRadio("menu:arabic") }
             page.button("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
             page.button("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
+        } else {
+            page.section("الفيديو")
+            page.button("وصف فيديو من الجهاز") { openVideo("pick") }
+            page.button("وصف أو تلخيص رابط يوتيوب") { openVideo("link") }
+            page.button("عرض آخر وصف فيديو") { openVideo("last") }
         }
+    }
+
+    private fun openVideo(action: String) {
+        if (action != "last" && !Store.hasKey("gemini")) {
+            Ui.message(this, "مفتاح Gemini", "وصف الفيديو يحتاج مفتاح Gemini. أضفه من الإعدادات أولًا.")
+            return
+        }
+        startActivity(Intent(this, VideoActivity::class.java).putExtra("action", action))
     }
 
     private fun openRadio(section: String) {
