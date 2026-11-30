@@ -81,9 +81,10 @@ class MainActivity : Activity() {
 
     private fun build() {
         page = Page(this, "المساعد البصري الذكي")
-        // زر القائمة في أول الشاشة (الإعدادات وقراءة الأخبار): زر عادي بيوصله قارئ الشاشة أول حاجة، من غير سحب من حافة الشاشة
+        // زر القائمة في أول الشاشة (الإعدادات وقراءة الأخبار): زر عادي بيوصله قارئ الشاشة أول حاجة
         val menuBtn = Button(this)
-        menuBtn.text = "القائمة: الإعدادات وقراءة الأخبار"
+        menuBtn.text = "القائمة: الإعدادات والأخبار"
+        menuBtn.contentDescription = "القائمة، لفتح الإعدادات وقراءة الأخبار"
         menuBtn.textSize = 16f
         menuBtn.isAllCaps = false
         menuBtn.setOnClickListener { showMainMenu() }
@@ -98,7 +99,6 @@ class MainActivity : Activity() {
             b.text = tabNames[i]
             b.isAllCaps = false
             b.textSize = 16f
-            // الأيقونة فوق اسم التبويب للعين فقط، والوصف الصوتي بيتحط في showTab
             val icon = resources.getDrawable(tabIcons[i], theme)
             val sz = (32 * resources.displayMetrics.density).toInt()
             icon.setBounds(0, 0, sz, sz)
@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         }
         page.bottom.addView(row)
 
-        // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، مؤقت النوم (فوق أزرار التبويبات)
+        // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، تسجيل، مؤقت النوم (ثابتة في آخر الشاشة)
         radioBar = LinearLayout(this)
         radioBar.orientation = LinearLayout.VERTICAL
         radioBar.layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -120,6 +120,7 @@ class MainActivity : Activity() {
         radioStatus.setPadding(8, 8, 8, 8)
         radioStatus.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         radioBar.addView(radioStatus)
+
         val radioRow = LinearLayout(this)
         radioRow.orientation = LinearLayout.HORIZONTAL
         radioRow.layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -128,12 +129,14 @@ class MainActivity : Activity() {
         btnRadioStop.isAllCaps = false
         btnRadioStop.setOnClickListener { radioToggleStop() }
         radioRow.addView(btnRadioStop, LinearLayout.LayoutParams(0, -2, 1f))
+
         btnRadioPause = Button(this)
         btnRadioPause.text = "إيقاف مؤقت"
         btnRadioPause.isAllCaps = false
         btnRadioPause.setOnClickListener { radioPauseResume() }
         radioRow.addView(btnRadioPause, LinearLayout.LayoutParams(0, -2, 1f))
         radioBar.addView(radioRow)
+
         val radioRow2 = LinearLayout(this)
         radioRow2.orientation = LinearLayout.HORIZONTAL
         radioRow2.layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -142,6 +145,7 @@ class MainActivity : Activity() {
         btnRadioRecord.isAllCaps = false
         btnRadioRecord.setOnClickListener { radioToggleRecord() }
         radioRow2.addView(btnRadioRecord, LinearLayout.LayoutParams(0, -2, 1f))
+
         btnRadioSleep = Button(this)
         btnRadioSleep.text = "مؤقت النوم"
         btnRadioSleep.isAllCaps = false
@@ -149,9 +153,8 @@ class MainActivity : Activity() {
         radioRow2.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
         radioBar.addView(radioRow2)
 
-        // شريط الراديو في آخر الشاشة، فوق أزرار الرئيسية والنظرة العامة والرجوع
         page.bottom.addView(radioBar)
-        showTab(0)
+        showTab(0, false)
     }
 
     private var curTab = -1
@@ -247,7 +250,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // الشريط بيظهر في تبويب الراديو، وفي أي تبويب تاني لو الراديو شغّال
     private fun updateRadioBar() {
         radioBar.visibility = if (curTab == radioTab || radioActive) View.VISIBLE else View.GONE
     }
@@ -326,9 +328,10 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showTab(i: Int) {
-        // نغمة الراديو لما ننتقل لتبويب الراديو (مش كل مرة بنضغط عليه وإحنا فيه)
-        if (i == radioTab && curTab != radioTab) RadioJingle.play()
+    private fun showTab(i: Int, withSound: Boolean = true) {
+        if (withSound && i != curTab && !radioActive && !Speaker.isSpeaking()) {
+            if (i == 0) TabJingle.playVision() else if (i == radioTab) RadioJingle.play() else TabJingle.playAudio()
+        }
         curTab = i
         updateRadioBar()
         for (k in tabButtons.indices) {
@@ -339,39 +342,31 @@ class MainActivity : Activity() {
         }
         page.content.removeAllViews()
         if (i == 0) {
-            page.section("وصف الصور والمشاهد")
+            // الشاشة الرئيسية ملمومة في 5 أزرار واضحة ومباشرة لقارئات الشاشة
             page.button("وصف صورة من المعرض") { launch("describe", "gallery") }
             page.button("وصف المشهد بالكاميرا") { launch("describe", "camera") }
-            page.button("الدردشة مع صورة (اسأل عن صورة)") { launch("chat", "") }
-            page.section("الفيديو")
-            page.button("وصف فيديو من الجهاز") { openVideo("pick") }
-            page.button("وصف أو تلخيص رابط يوتيوب") { openVideo("link") }
-            page.button("عرض آخر وصف فيديو") { openVideo("last") }
-            page.section("أدوات أخرى بالكاميرا والصور")
-            page.button("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها") { showImageToolsMenu() }
-            page.button("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها") { showDailyToolsMenu() }
+            page.button("الدردشة مع صورة") { launch("chat", "") }
+            page.button("الفيديو ويوتيوب (3 خيارات)") { showVideoMenu() }
+            page.button("أدوات الكاميرا والحياة اليومية (17 أداة)") { showAllVisionToolsMenu() }
         } else if (i == 1) {
-            page.section("الراديو والقنوات")
             page.button("إذاعات ماسبيرو") { openRadio("masp") }
-            page.button("المحطات الرقمية والخاصة (الباقي)") { openRadio("other") }
+            page.button("المحطات الرقمية والخاصة") { openRadio("other") }
             page.button("كل المحطات") { openRadio("all") }
             page.button("المفضلة") { openRadio("fav") }
             page.button("محطات أضفتها أنت") { openRadio("mine") }
-            page.button("الإذاعات العربية (حسب القسم والدولة)") { openRadio("menu:arabic") }
+            page.button("الإذاعات العربية") { openRadio("menu:arabic") }
             page.button("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
             page.button("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
         } else {
-            page.section("القراءة الصوتية")
             page.button("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
             page.button("قراءة ملف PDF") { openPdfReader() }
-            page.section("الكتابة والترجمة والأسئلة")
             page.button("الكتابة بالذكاء الاصطناعي") { launch("write", "") }
             page.button("ترجمة نص") { launch("translate_text", "") }
             page.button("اسأل الذكاء الاصطناعي") { launch("ask", "") }
         }
     }
 
-    // ---------- القوائم (نوافذ فيها أزرار مستقلة، وقارئ الشاشة بيقرأ عنوان النافذة أول ما تتفتح) ----------
+    // ---------- القوائم ----------
     private fun mi(label: String, action: () -> Unit): Pair<String, () -> Unit> {
         return Pair(label, action)
     }
@@ -420,7 +415,6 @@ class MainActivity : Activity() {
     }
 
     private fun showNewsMenu() {
-        // نغمة الأخبار لما نفتح قايمة الأخبار
         NewsJingle.play()
         val country = NewsData.NAMES[NewsData.activeCountry(this)] ?: ""
         val secs = NewsSources.buildSections(NewsData.activeCountry(this))
@@ -437,6 +431,21 @@ class MainActivity : Activity() {
             startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
         })
         showMenu("قراءة الأخبار (" + country + ")", "اختار قسم الأخبار اللي تحب تسمعه.", items)
+    }
+
+    private fun showVideoMenu() {
+        showMenu("الفيديو ويوتيوب", "اختار طريقة وصف الفيديو.", listOf(
+            mi("وصف فيديو من الجهاز") { openVideo("pick") },
+            mi("وصف أو تلخيص رابط يوتيوب") { openVideo("link") },
+            mi("عرض آخر وصف فيديو") { openVideo("last") }
+        ))
+    }
+
+    private fun showAllVisionToolsMenu() {
+        showMenu("أدوات الكاميرا والحياة اليومية", "اختار القسم المناسب.", listOf(
+            mi("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها") { showImageToolsMenu() },
+            mi("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها") { showDailyToolsMenu() }
+        ))
     }
 
     private fun showImageToolsMenu() {
@@ -483,7 +492,6 @@ class MainActivity : Activity() {
         startActivity(i)
     }
 
-    // صور مُشارَكة من تطبيقات أخرى (بديل أدوات الشاشة)
     private fun handleShare(i: Intent) {
         val action = i.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
