@@ -54,8 +54,15 @@
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|layoutDirection|locale" />
         <service android:name=".radio.RadioService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
-        <activity android:name=".VideoActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|layoutDirection|locale" />
+        <activity android:name=".VideoActivity" android:exported="true"
+            android:label="وصف الفيديو بالذكاء الاصطناعي"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|layoutDirection|locale">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity android:name=".TtsActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|layoutDirection|locale" />
         <activity android:name=".PdfActivity" android:exported="true"
