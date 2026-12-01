@@ -6,24 +6,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
-import android.graphics.drawable.RippleDrawable
-import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
-import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.mostafa.smartvision.radio.RadioService
 import com.mostafa.smartvision.radio.RadioStore
 import kotlinx.coroutines.CoroutineScope
@@ -68,142 +59,6 @@ class MainActivity : Activity() {
         Pair("seating", "ابحث عن الكراسي والمقاعد")
     )
 
-    private object TabJingle {
-        fun playVision() {}
-        fun playAudio() {}
-    }
-
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
-    }
-
-    private fun styleActionButton(
-        btn: Button,
-        fillColor: Int = Color.parseColor("#EEF3FA"),
-        strokeColor: Int = Color.parseColor("#B8C9DF"),
-        textColor: Int = Color.parseColor("#102033"),
-        minHeightDp: Int = 58,
-        verticalMarginDp: Int = 6,
-        horizontalMarginDp: Int = 4,
-        gravity: Int = Gravity.START or Gravity.CENTER_VERTICAL,
-        iconRes: Int? = null,
-        iconSizeDp: Int = 22,
-        iconPaddingDp: Int = 12
-    ) {
-        btn.isAllCaps = false
-        btn.textSize = 16.5f
-        btn.minHeight = dp(minHeightDp)
-        btn.gravity = gravity
-        btn.setTextColor(textColor)
-
-        val base = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(fillColor)
-            setStroke(dp(1), strokeColor)
-        }
-        val pressed = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#DCE6F5"))
-            setStroke(dp(1), Color.parseColor("#7A96BD"))
-        }
-        val stateList = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), pressed)
-            addState(intArrayOf(android.R.attr.state_focused), pressed)
-            addState(intArrayOf(), base)
-        }
-        val rippleColor = android.content.res.ColorStateList.valueOf(Color.parseColor("#331A56A8"))
-        btn.background = RippleDrawable(rippleColor, stateList, null)
-
-        val hPad = dp(16)
-        val vPad = dp(12)
-        btn.setPadding(hPad, vPad, hPad, vPad)
-
-        if (iconRes != null) {
-            try {
-                val drawable = resources.getDrawable(iconRes, theme)?.mutate()
-                if (drawable != null) {
-                    val sz = dp(iconSizeDp)
-                    drawable.setBounds(0, 0, sz, sz)
-                    // الأيقونة مدمجة داخل الزر نفسه وليست عنصراً منفصلاً لقارئ الشاشة
-                    btn.setCompoundDrawablesRelative(drawable, null, null, null)
-                    btn.compoundDrawablePadding = dp(iconPaddingDp)
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        val lp = btn.layoutParams
-        if (lp is LinearLayout.LayoutParams) {
-            lp.setMargins(dp(horizontalMarginDp), dp(verticalMarginDp), dp(horizontalMarginDp), dp(verticalMarginDp))
-            btn.layoutParams = lp
-        }
-    }
-
-    private fun styleTabButton(btn: Button, iconRes: Int, selected: Boolean) {
-        btn.isAllCaps = false
-        btn.textSize = 15.5f
-        btn.minHeight = dp(64)
-        btn.gravity = Gravity.CENTER
-
-        val fillColor = if (selected) Color.parseColor("#DCE9FA") else Color.parseColor("#F5F7FA")
-        val strokeColor = if (selected) Color.parseColor("#2B6CB0") else Color.parseColor("#CBD5E1")
-        val textColor = if (selected) Color.parseColor("#0D3B66") else Color.parseColor("#334155")
-        btn.setTextColor(textColor)
-
-        val base = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(fillColor)
-            setStroke(dp(if (selected) 2 else 1), strokeColor)
-        }
-        val rippleColor = android.content.res.ColorStateList.valueOf(Color.parseColor("#2E1A56A8"))
-        btn.background = RippleDrawable(rippleColor, base, null)
-
-        try {
-            val rawIcon = resources.getDrawable(iconRes, theme)?.mutate()
-            if (rawIcon != null) {
-                val sz = dp(30)
-                val badgeBg = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(if (selected) Color.parseColor("#FFFFFF") else Color.parseColor("#E6ECF5"))
-                    setStroke(dp(1), Color.parseColor("#B8C7DC"))
-                }
-                val badgeDrawable = LayerDrawable(arrayOf(badgeBg, rawIcon)).apply {
-                    setLayerInset(0, 0, 0, 0, 0)
-                    val inset = dp(4)
-                    setLayerInset(1, inset, inset, inset, inset)
-                    setBounds(0, 0, sz, sz)
-                }
-                btn.setCompoundDrawablesRelative(null, badgeDrawable, null, null)
-                btn.compoundDrawablePadding = dp(4)
-            }
-        } catch (_: Exception) {
-        }
-
-        btn.setPadding(dp(6), dp(8), dp(6), dp(8))
-    }
-
-    private fun applySystemInsets() {
-        try {
-            val rootView = page.root
-            rootView.setBackgroundColor(Color.parseColor("#FAFBFD"))
-            ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
-                val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-                v.setPadding(
-                    sysBars.left + dp(12),
-                    sysBars.top + dp(10),
-                    sysBars.right + dp(12),
-                    sysBars.bottom + dp(8)
-                )
-                insets
-            }
-            ViewCompat.requestApplyInsets(rootView)
-        } catch (_: Exception) {
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
@@ -226,111 +81,75 @@ class MainActivity : Activity() {
 
     private fun build() {
         page = Page(this, "المساعد البصري الذكي")
-        applySystemInsets()
-
-        // زر القائمة في أول الشاشة (الإعدادات وقراءة الأخبار): زر عادي بيوصله قارئ الشاشة أول حاجة
+        // زر القائمة في أول الشاشة (الإعدادات وقراءة الأخبار): زر عادي بيوصله قارئ الشاشة أول حاجة، من غير سحب من حافة الشاشة
         val menuBtn = Button(this)
-        menuBtn.text = "القائمة: الإعدادات والأخبار"
-        menuBtn.contentDescription = "القائمة، لفتح الإعدادات وقراءة الأخبار"
-        val menuLp = LinearLayout.LayoutParams(-1, -2)
-        page.root.addView(menuBtn, 0, menuLp)
-        styleActionButton(
-            btn = menuBtn,
-            fillColor = Color.parseColor("#E3EDF9"),
-            strokeColor = Color.parseColor("#8FB0D9"),
-            textColor = Color.parseColor("#0C2D57"),
-            minHeightDp = 56,
-            verticalMarginDp = 6,
-            horizontalMarginDp = 2
-        )
+        menuBtn.text = "القائمة: الإعدادات وقراءة الأخبار"
+        menuBtn.textSize = 16f
+        menuBtn.isAllCaps = false
         menuBtn.setOnClickListener { showMainMenu() }
-
-        // تباعد مريح بين عناصر القائمة الرئيسية في الشاشة
-        page.content.dividerDrawable = ColorDrawable(Color.TRANSPARENT)
-        page.content.showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
-        page.content.dividerPadding = dp(6)
+        page.root.addView(menuBtn, 0, LinearLayout.LayoutParams(-1, -2))
 
         // 3 تبويبات في صف واحد ثابت من غير تمرير
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        row.setPadding(0, dp(4), 0, dp(4))
         for (i in tabNames.indices) {
             val b = Button(this)
             b.text = tabNames[i]
+            b.isAllCaps = false
+            b.textSize = 16f
+            // الأيقونة فوق اسم التبويب للعين فقط، والوصف الصوتي بيتحط في showTab
+            val icon = resources.getDrawable(tabIcons[i], theme)
+            val sz = (32 * resources.displayMetrics.density).toInt()
+            icon.setBounds(0, 0, sz, sz)
+            b.setCompoundDrawablesRelative(null, icon, null, null)
+            b.compoundDrawablePadding = (4 * resources.displayMetrics.density).toInt()
             b.setOnClickListener { showTab(i) }
-            val tabLp = LinearLayout.LayoutParams(0, -2, 1f)
-            tabLp.setMargins(dp(4), dp(2), dp(4), dp(2))
-            row.addView(b, tabLp)
-            styleTabButton(b, tabIcons[i], i == 0)
+            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
             tabButtons.add(b)
         }
         page.bottom.addView(row)
 
-        // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، تسجيل، مؤقت النوم (ثابتة في آخر الشاشة)
+        // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، مؤقت النوم (فوق أزرار التبويبات)
         radioBar = LinearLayout(this)
         radioBar.orientation = LinearLayout.VERTICAL
         radioBar.layoutDirection = View.LAYOUT_DIRECTION_RTL
         radioBar.visibility = View.GONE
-        val radioBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#F1F5F9"))
-            setStroke(dp(1), Color.parseColor("#CBD5E1"))
-        }
-        radioBar.background = radioBg
-        radioBar.setPadding(dp(8), dp(8), dp(8), dp(8))
-        val radioBarLp = LinearLayout.LayoutParams(-1, -2)
-        radioBarLp.setMargins(dp(4), dp(6), dp(4), dp(2))
-        radioBar.layoutParams = radioBarLp
-
         radioStatus = TextView(this)
         radioStatus.textSize = 16f
-        radioStatus.setTextColor(Color.parseColor("#0F172A"))
-        radioStatus.setPadding(dp(8), dp(6), dp(8), dp(8))
+        radioStatus.setPadding(8, 8, 8, 8)
         radioStatus.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         radioBar.addView(radioStatus)
-
         val radioRow = LinearLayout(this)
         radioRow.orientation = LinearLayout.HORIZONTAL
         radioRow.layoutDirection = View.LAYOUT_DIRECTION_RTL
         btnRadioStop = Button(this)
         btnRadioStop.text = "تشغيل"
+        btnRadioStop.isAllCaps = false
         btnRadioStop.setOnClickListener { radioToggleStop() }
-        val rLp1 = LinearLayout.LayoutParams(0, -2, 1f)
-        rLp1.setMargins(dp(3), dp(3), dp(3), dp(3))
-        radioRow.addView(btnRadioStop, rLp1)
-        styleActionButton(btnRadioStop, minHeightDp = 50, verticalMarginDp = 0, horizontalMarginDp = 0, gravity = Gravity.CENTER)
-
+        radioRow.addView(btnRadioStop, LinearLayout.LayoutParams(0, -2, 1f))
         btnRadioPause = Button(this)
         btnRadioPause.text = "إيقاف مؤقت"
+        btnRadioPause.isAllCaps = false
         btnRadioPause.setOnClickListener { radioPauseResume() }
-        val rLp2 = LinearLayout.LayoutParams(0, -2, 1f)
-        rLp2.setMargins(dp(3), dp(3), dp(3), dp(3))
-        radioRow.addView(btnRadioPause, rLp2)
-        styleActionButton(btnRadioPause, minHeightDp = 50, verticalMarginDp = 0, horizontalMarginDp = 0, gravity = Gravity.CENTER)
+        radioRow.addView(btnRadioPause, LinearLayout.LayoutParams(0, -2, 1f))
         radioBar.addView(radioRow)
-
         val radioRow2 = LinearLayout(this)
         radioRow2.orientation = LinearLayout.HORIZONTAL
         radioRow2.layoutDirection = View.LAYOUT_DIRECTION_RTL
         btnRadioRecord = Button(this)
         btnRadioRecord.text = "تسجيل"
+        btnRadioRecord.isAllCaps = false
         btnRadioRecord.setOnClickListener { radioToggleRecord() }
-        val rLp3 = LinearLayout.LayoutParams(0, -2, 1f)
-        rLp3.setMargins(dp(3), dp(3), dp(3), dp(3))
-        radioRow2.addView(btnRadioRecord, rLp3)
-        styleActionButton(btnRadioRecord, minHeightDp = 50, verticalMarginDp = 0, horizontalMarginDp = 0, gravity = Gravity.CENTER)
-
+        radioRow2.addView(btnRadioRecord, LinearLayout.LayoutParams(0, -2, 1f))
         btnRadioSleep = Button(this)
         btnRadioSleep.text = "مؤقت النوم"
+        btnRadioSleep.isAllCaps = false
         btnRadioSleep.setOnClickListener { showRadioSleepDialog() }
-        val rLp4 = LinearLayout.LayoutParams(0, -2, 1f)
-        rLp4.setMargins(dp(3), dp(3), dp(3), dp(3))
-        radioRow2.addView(btnRadioSleep, rLp4)
-        styleActionButton(btnRadioSleep, minHeightDp = 50, verticalMarginDp = 0, horizontalMarginDp = 0, gravity = Gravity.CENTER)
+        radioRow2.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
         radioBar.addView(radioRow2)
 
+        // شريط الراديو في آخر الشاشة، فوق أزرار الرئيسية والنظرة العامة والرجوع
         page.bottom.addView(radioBar)
         showTab(0, false)
     }
@@ -347,6 +166,8 @@ class MainActivity : Activity() {
     private var radioSrv: RadioService? = null
     private var radioBound = false
     private var radioActive = false
+    // الراديو بيطلّع صوت فعلًا (مش بس بيتصل أو واقف مؤقتًا): ده الوحيد اللي بيمنع نغمات التبويبات
+    private var radioAudible = false
     private var lastRadioMsg = ""
     private var pendingRadioAction: (() -> Unit)? = null
     private var radioJob: Job? = null
@@ -415,6 +236,7 @@ class MainActivity : Activity() {
         radioJob = radioScope.launch {
             s.playbackState.collectLatest { st ->
                 radioActive = st.isPlaying || st.isPaused || st.isBuffering
+                radioAudible = st.isPlaying
                 btnRadioStop.text = if (radioActive) "إيقاف" else "تشغيل"
                 btnRadioPause.text = if (st.isPaused) "استئناف" else "إيقاف مؤقت"
                 btnRadioRecord.text = if (st.isRecording) "إيقاف التسجيل" else "تسجيل"
@@ -428,6 +250,7 @@ class MainActivity : Activity() {
         }
     }
 
+    // الشريط بيظهر في تبويب الراديو، وفي أي تبويب تاني لو الراديو شغّال
     private fun updateRadioBar() {
         radioBar.visibility = if (curTab == radioTab || radioActive) View.VISIBLE else View.GONE
     }
@@ -506,24 +329,10 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun addScreenButton(label: String, action: () -> Unit) {
-        val beforeCount = page.content.childCount
-        page.button(label, action)
-        if (page.content.childCount > beforeCount) {
-            val added = page.content.getChildAt(page.content.childCount - 1)
-            if (added is Button) {
-                styleActionButton(
-                    btn = added,
-                    minHeightDp = 64,
-                    verticalMarginDp = 8,
-                    horizontalMarginDp = 2
-                )
-            }
-        }
-    }
-
     private fun showTab(i: Int, withSound: Boolean = true) {
-        if (withSound && i != curTab && !radioActive && !Speaker.isSpeaking()) {
+        // نغمة دخول لكل تبويب لما ننتقل له (مش كل مرة بنضغط عليه وإحنا فيه).
+        // مفيش نغمة لو الراديو شغّال أو القراءة الصوتية شغّالة، ولا عند فتح التطبيق (له نغمته الخاصة).
+        if (withSound && i != curTab && !radioAudible && !Speaker.isSpeaking()) {
             if (i == 0) TabJingle.playVision() else if (i == radioTab) RadioJingle.play() else TabJingle.playAudio()
         }
         curTab = i
@@ -532,35 +341,43 @@ class MainActivity : Activity() {
             val sel = (k == i)
             tabButtons[k].isSelected = sel
             tabButtons[k].contentDescription = "تبويب " + tabNames[k] + "، " + tabDescs[k] + (if (sel) "، التبويب الحالي" else "")
-            styleTabButton(tabButtons[k], tabIcons[k], sel)
+            tabButtons[k].alpha = if (sel) 1.0f else 0.65f
         }
         page.content.removeAllViews()
         if (i == 0) {
-            // الشاشة الرئيسية ملمومة في 5 أزرار واضحة ومباشرة لقارئات الشاشة
-            addScreenButton("وصف صورة من المعرض") { launch("describe", "gallery") }
-            addScreenButton("وصف المشهد بالكاميرا") { launch("describe", "camera") }
-            addScreenButton("الدردشة مع صورة") { launch("chat", "") }
-            addScreenButton("الفيديو ويوتيوب (3 خيارات)") { showVideoMenu() }
-            addScreenButton("أدوات الكاميرا والحياة اليومية (17 أداة)") { showAllVisionToolsMenu() }
+            page.section("وصف الصور والمشاهد")
+            page.button("وصف صورة من المعرض") { launch("describe", "gallery") }
+            page.button("وصف المشهد بالكاميرا") { launch("describe", "camera") }
+            page.button("الدردشة مع صورة (اسأل عن صورة)") { launch("chat", "") }
+            page.section("الفيديو")
+            page.button("وصف فيديو من الجهاز") { openVideo("pick") }
+            page.button("وصف أو تلخيص رابط يوتيوب") { openVideo("link") }
+            page.button("عرض آخر وصف فيديو") { openVideo("last") }
+            page.section("أدوات أخرى بالكاميرا والصور")
+            page.button("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها") { showImageToolsMenu() }
+            page.button("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها") { showDailyToolsMenu() }
         } else if (i == 1) {
-            addScreenButton("إذاعات ماسبيرو") { openRadio("masp") }
-            addScreenButton("المحطات الرقمية والخاصة") { openRadio("other") }
-            addScreenButton("كل المحطات") { openRadio("all") }
-            addScreenButton("المفضلة") { openRadio("fav") }
-            addScreenButton("محطات أضفتها أنت") { openRadio("mine") }
-            addScreenButton("الإذاعات العربية") { openRadio("menu:arabic") }
-            addScreenButton("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
-            addScreenButton("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
+            page.section("الراديو والقنوات")
+            page.button("إذاعات ماسبيرو") { openRadio("masp") }
+            page.button("المحطات الرقمية والخاصة (الباقي)") { openRadio("other") }
+            page.button("كل المحطات") { openRadio("all") }
+            page.button("المفضلة") { openRadio("fav") }
+            page.button("محطات أضفتها أنت") { openRadio("mine") }
+            page.button("الإذاعات العربية (حسب القسم والدولة)") { openRadio("menu:arabic") }
+            page.button("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
+            page.button("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
         } else {
-            addScreenButton("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
-            addScreenButton("قراءة ملف PDF") { openPdfReader() }
-            addScreenButton("الكتابة بالذكاء الاصطناعي") { launch("write", "") }
-            addScreenButton("ترجمة نص") { launch("translate_text", "") }
-            addScreenButton("اسأل الذكاء الاصطناعي") { launch("ask", "") }
+            page.section("القراءة الصوتية")
+            page.button("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
+            page.button("قراءة ملف PDF") { openPdfReader() }
+            page.section("الكتابة والترجمة والأسئلة")
+            page.button("الكتابة بالذكاء الاصطناعي") { launch("write", "") }
+            page.button("ترجمة نص") { launch("translate_text", "") }
+            page.button("اسأل الذكاء الاصطناعي") { launch("ask", "") }
         }
     }
 
-    // ---------- القوائم ----------
+    // ---------- القوائم (نوافذ فيها أزرار مستقلة، وقارئ الشاشة بيقرأ عنوان النافذة أول ما تتفتح) ----------
     private fun mi(label: String, action: () -> Unit): Pair<String, () -> Unit> {
         return Pair(label, action)
     }
@@ -569,26 +386,25 @@ class MainActivity : Activity() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        box.setPadding(dp(16), dp(8), dp(16), dp(8))
+        box.setPadding(24, 8, 24, 8)
         if (intro.isNotEmpty()) {
             val t = TextView(this)
             t.text = intro
             t.textSize = 16f
-            t.setTextColor(Color.parseColor("#1E293B"))
-            t.setPadding(dp(4), dp(6), dp(4), dp(12))
+            t.setPadding(8, 8, 8, 12)
             box.addView(t)
         }
         var dlg: AlertDialog? = null
         for (item in items) {
             val b = Button(this)
             b.text = item.first
-            val lp = LinearLayout.LayoutParams(-1, -2)
-            box.addView(b, lp)
-            styleActionButton(b, minHeightDp = 56, verticalMarginDp = 6, horizontalMarginDp = 0)
+            b.textSize = 16f
+            b.isAllCaps = false
             b.setOnClickListener {
                 dlg?.dismiss()
                 item.second()
             }
+            box.addView(b)
         }
         val sv = ScrollView(this)
         sv.addView(box)
@@ -610,6 +426,7 @@ class MainActivity : Activity() {
     }
 
     private fun showNewsMenu() {
+        // نغمة الأخبار لما نفتح قايمة الأخبار
         NewsJingle.play()
         val country = NewsData.NAMES[NewsData.activeCountry(this)] ?: ""
         val secs = NewsSources.buildSections(NewsData.activeCountry(this))
@@ -626,21 +443,6 @@ class MainActivity : Activity() {
             startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
         })
         showMenu("قراءة الأخبار (" + country + ")", "اختار قسم الأخبار اللي تحب تسمعه.", items)
-    }
-
-    private fun showVideoMenu() {
-        showMenu("الفيديو ويوتيوب", "اختار طريقة وصف الفيديو.", listOf(
-            mi("وصف فيديو من الجهاز") { openVideo("pick") },
-            mi("وصف أو تلخيص رابط يوتيوب") { openVideo("link") },
-            mi("عرض آخر وصف فيديو") { openVideo("last") }
-        ))
-    }
-
-    private fun showAllVisionToolsMenu() {
-        showMenu("أدوات الكاميرا والحياة اليومية", "اختار القسم المناسب.", listOf(
-            mi("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها") { showImageToolsMenu() },
-            mi("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها") { showDailyToolsMenu() }
-        ))
     }
 
     private fun showImageToolsMenu() {
@@ -687,6 +489,7 @@ class MainActivity : Activity() {
         startActivity(i)
     }
 
+    // صور مُشارَكة من تطبيقات أخرى (بديل أدوات الشاشة)
     private fun handleShare(i: Intent) {
         val action = i.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
