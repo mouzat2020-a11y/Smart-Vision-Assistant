@@ -6,6 +6,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
@@ -59,6 +63,53 @@ class MainActivity : Activity() {
         Pair("seating", "ابحث عن الكراسي والمقاعد")
     )
 
+    // ---------- تنسيق البطاقات (الشكل فقط): حواف مدوّرة، وميض عند الضغط، قياسات بالـ dp، وتباين ألوان عالي ----------
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun cardBg(bg: Int, border: Int): RippleDrawable {
+        val shape = GradientDrawable()
+        shape.cornerRadius = dp(16f).toFloat()
+        shape.setColor(bg)
+        shape.setStroke(dp(1.5f), border)
+        val mask = GradientDrawable()
+        mask.cornerRadius = dp(16f).toFloat()
+        mask.setColor(Color.WHITE)
+        return RippleDrawable(ColorStateList.valueOf(Color.argb(60, 15, 23, 42)), shape, mask)
+    }
+
+    private fun styleCard(btn: Button, bgHex: String, borderHex: String, textHex: String, minHeightDp: Int = 56) {
+        btn.background = cardBg(Color.parseColor(bgHex), Color.parseColor(borderHex))
+        btn.setTextColor(Color.parseColor(textHex))
+        btn.stateListAnimator = null
+        btn.minHeight = dp(minHeightDp.toFloat())
+        btn.minimumHeight = dp(minHeightDp.toFloat())
+        btn.setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+    }
+
+    // ألوان: الأساسي أزرق فاتح، العادي رمادي فاتح، والتبويب المختار أزرق أغمق (كلها نص غامق على خلفية فاتحة)
+    private fun stylePrimary(b: Button) = styleCard(b, "#E8F1FF", "#2563EB", "#0B2A66", 60)
+    private fun stylePlain(b: Button) = styleCard(b, "#F1F5F9", "#CBD5E1", "#0F172A", 56)
+
+    private fun styleTab(b: Button, sel: Boolean) {
+        if (sel) styleCard(b, "#DBEAFE", "#2563EB", "#1E3A8A", 72) else styleCard(b, "#F1F5F9", "#CBD5E1", "#334155", 72)
+        b.alpha = 1.0f
+    }
+
+    // زر بطاقة داخل محتوى التبويب (نفس page.button لكن بتنسيق ومسافات)
+    private fun addCard(label: String, primary: Boolean, action: () -> Unit): Button {
+        val b = page.button(label, action)
+        if (primary) stylePrimary(b) else stylePlain(b)
+        (b.layoutParams as? LinearLayout.LayoutParams)?.setMargins(0, dp(5f), 0, dp(5f))
+        return b
+    }
+
+    private fun addSection(text: String) {
+        val t = page.section(text)
+        (t.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10f)
+    }
+
+    private fun toolLabel(key: String): String = imageTools.first { it.first == key }.second
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
@@ -86,8 +137,11 @@ class MainActivity : Activity() {
         menuBtn.text = "القائمة: الإعدادات وقراءة الأخبار"
         menuBtn.textSize = 16f
         menuBtn.isAllCaps = false
+        styleCard(menuBtn, "#E3F2FD", "#90CAF9", "#0D47A1", 52)
         menuBtn.setOnClickListener { showMainMenu() }
-        page.root.addView(menuBtn, 0, LinearLayout.LayoutParams(-1, -2))
+        val menuLp = LinearLayout.LayoutParams(-1, -2)
+        menuLp.setMargins(0, 0, 0, dp(8f))
+        page.root.addView(menuBtn, 0, menuLp)
 
         // 3 تبويبات في صف واحد ثابت من غير تمرير
         val row = LinearLayout(this)
@@ -100,12 +154,15 @@ class MainActivity : Activity() {
             b.textSize = 16f
             // الأيقونة فوق اسم التبويب للعين فقط، والوصف الصوتي بيتحط في showTab
             val icon = resources.getDrawable(tabIcons[i], theme)
-            val sz = (32 * resources.displayMetrics.density).toInt()
+            val sz = dp(30f)
             icon.setBounds(0, 0, sz, sz)
             b.setCompoundDrawablesRelative(null, icon, null, null)
-            b.compoundDrawablePadding = (4 * resources.displayMetrics.density).toInt()
+            b.compoundDrawablePadding = dp(4f)
+            styleTab(b, false)
             b.setOnClickListener { showTab(i) }
-            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            val tabLp = LinearLayout.LayoutParams(0, -2, 1f)
+            tabLp.setMargins(dp(3f), dp(2f), dp(3f), dp(2f))
+            row.addView(b, tabLp)
             tabButtons.add(b)
         }
         page.bottom.addView(row)
@@ -117,7 +174,8 @@ class MainActivity : Activity() {
         radioBar.visibility = View.GONE
         radioStatus = TextView(this)
         radioStatus.textSize = 16f
-        radioStatus.setPadding(8, 8, 8, 8)
+        radioStatus.setTextColor(Color.parseColor("#0F172A"))
+        radioStatus.setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
         radioStatus.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         radioBar.addView(radioStatus)
         val radioRow = LinearLayout(this)
@@ -148,6 +206,14 @@ class MainActivity : Activity() {
         btnRadioSleep.setOnClickListener { showRadioSleepDialog() }
         radioRow2.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
         radioBar.addView(radioRow2)
+
+        // تنسيق شريط الراديو (الشكل فقط)
+        for (rb in listOf(btnRadioStop, btnRadioPause, btnRadioRecord, btnRadioSleep)) {
+            styleCard(rb, "#FFFFFF", "#CBD5E1", "#0F172A", 52)
+            (rb.layoutParams as? LinearLayout.LayoutParams)?.setMargins(dp(3f), dp(3f), dp(3f), dp(3f))
+        }
+        radioBar.background = cardBg(Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"))
+        radioBar.setPadding(dp(6f), dp(4f), dp(6f), dp(4f))
 
         // شريط الراديو في آخر الشاشة، فوق أزرار الرئيسية والنظرة العامة والرجوع
         page.bottom.addView(radioBar)
@@ -341,39 +407,42 @@ class MainActivity : Activity() {
             val sel = (k == i)
             tabButtons[k].isSelected = sel
             tabButtons[k].contentDescription = "تبويب " + tabNames[k] + "، " + tabDescs[k] + (if (sel) "، التبويب الحالي" else "")
-            tabButtons[k].alpha = if (sel) 1.0f else 0.65f
+            styleTab(tabButtons[k], sel)
         }
         page.content.removeAllViews()
         if (i == 0) {
-            page.section("وصف الصور والمشاهد")
-            page.button("وصف صورة من المعرض") { launch("describe", "gallery") }
-            page.button("وصف المشهد بالكاميرا") { launch("describe", "camera") }
-            page.button("الدردشة مع صورة (اسأل عن صورة)") { launch("chat", "") }
-            page.section("الفيديو")
-            page.button("وصف فيديو من الجهاز") { openVideo("pick") }
-            page.button("وصف أو تلخيص رابط يوتيوب") { openVideo("link") }
-            page.button("عرض آخر وصف فيديو") { openVideo("last") }
-            page.section("أدوات أخرى بالكاميرا والصور")
-            page.button("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها") { showImageToolsMenu() }
-            page.button("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها") { showDailyToolsMenu() }
+            addSection("الوظائف الأساسية")
+            addCard("وصف صورة من المعرض", true) { launch("describe", "gallery") }
+            addCard("وصف المشهد بالكاميرا", true) { launch("describe", "camera") }
+            addCard(toolLabel("currency"), true) { launch("currency", "") }
+            addCard(toolLabel("ocr"), true) { launch("ocr", "") }
+            addCard(toolLabel("color"), true) { launch("color", "") }
+            addCard("الدردشة مع صورة (اسأل عن صورة)", true) { launch("chat", "") }
+            addSection("الفيديو")
+            addCard("وصف فيديو من الجهاز", false) { openVideo("pick") }
+            addCard("وصف أو تلخيص رابط يوتيوب", false) { openVideo("link") }
+            addCard("عرض آخر وصف فيديو", false) { openVideo("last") }
+            addSection("أدوات أخرى بالكاميرا والصور")
+            addCard("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها", false) { showImageToolsMenu() }
+            addCard("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها", false) { showDailyToolsMenu() }
         } else if (i == 1) {
-            page.section("الراديو والقنوات")
-            page.button("إذاعات ماسبيرو") { openRadio("masp") }
-            page.button("المحطات الرقمية والخاصة (الباقي)") { openRadio("other") }
-            page.button("كل المحطات") { openRadio("all") }
-            page.button("المفضلة") { openRadio("fav") }
-            page.button("محطات أضفتها أنت") { openRadio("mine") }
-            page.button("الإذاعات العربية (حسب القسم والدولة)") { openRadio("menu:arabic") }
-            page.button("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
-            page.button("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
+            addSection("الراديو والقنوات")
+            addCard("إذاعات ماسبيرو", false) { openRadio("masp") }
+            addCard("المحطات الرقمية والخاصة (الباقي)", false) { openRadio("other") }
+            addCard("كل المحطات", false) { openRadio("all") }
+            addCard("المفضلة", false) { openRadio("fav") }
+            addCard("محطات أضفتها أنت", false) { openRadio("mine") }
+            addCard("الإذاعات العربية (حسب القسم والدولة)", false) { openRadio("menu:arabic") }
+            addCard("القنوات التلفزيونية المصرية (صوت فقط)", false) { openRadio("tv:eg") }
+            addCard("قنوات تلفزيونية عربية (صوت فقط)", false) { openRadio("tv:all") }
         } else {
-            page.section("القراءة الصوتية")
-            page.button("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
-            page.button("قراءة ملف PDF") { openPdfReader() }
-            page.section("الكتابة والترجمة والأسئلة")
-            page.button("الكتابة بالذكاء الاصطناعي") { launch("write", "") }
-            page.button("ترجمة نص") { launch("translate_text", "") }
-            page.button("اسأل الذكاء الاصطناعي") { launch("ask", "") }
+            addSection("القراءة الصوتية")
+            addCard("تحويل النص إلى صوت", false) { startActivity(Intent(this, TtsActivity::class.java)) }
+            addCard("قراءة ملف PDF", false) { openPdfReader() }
+            addSection("الكتابة والترجمة والأسئلة")
+            addCard("الكتابة بالذكاء الاصطناعي", false) { launch("write", "") }
+            addCard("ترجمة نص", false) { launch("translate_text", "") }
+            addCard("اسأل الذكاء الاصطناعي", false) { launch("ask", "") }
         }
     }
 
@@ -386,12 +455,12 @@ class MainActivity : Activity() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        box.setPadding(24, 8, 24, 8)
+        box.setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
         if (intro.isNotEmpty()) {
             val t = TextView(this)
             t.text = intro
             t.textSize = 16f
-            t.setPadding(8, 8, 8, 12)
+            t.setPadding(dp(4f), dp(4f), dp(4f), dp(8f))
             box.addView(t)
         }
         var dlg: AlertDialog? = null
@@ -400,11 +469,14 @@ class MainActivity : Activity() {
             b.text = item.first
             b.textSize = 16f
             b.isAllCaps = false
+            stylePlain(b)
             b.setOnClickListener {
                 dlg?.dismiss()
                 item.second()
             }
-            box.addView(b)
+            val itemLp = LinearLayout.LayoutParams(-1, -2)
+            itemLp.setMargins(0, dp(4f), 0, dp(4f))
+            box.addView(b, itemLp)
         }
         val sv = ScrollView(this)
         sv.addView(box)
