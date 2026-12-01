@@ -30,6 +30,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -86,6 +87,13 @@ class RadioService : MediaSessionService() {
     private var bufferWatchdog: Runnable? = null
     private var lastFailReason: String = ""
     private var lastLoadError: String = ""
+    // عدّادات تشخيص: إيه اللي اتحمّل فعلًا من البث (بتظهر في رسالة الفشل)
+    private var dbgStarted = 0
+    private var dbgManifestOk = 0
+    private var dbgMediaOk = 0
+    private var dbgMediaBytes = 0L
+    private var dbgAudioTracks = -1
+    private var dbgAudioSelected = -1
 
     @Volatile private var recActive = false
     @Volatile private var recCancel = false
@@ -224,6 +232,40 @@ class RadioService : MediaSessionService() {
 
         // ExoPlayer بيعيد محاولات تحميل البث كتير من غير ما يطلّع خطأ، فبنلتقط أخطاء التحميل ونعرضها
         exo.addAnalyticsListener(object : AnalyticsListener {
+            override fun onLoadStarted(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData
+            ) {
+                dbgStarted++
+            }
+
+            override fun onLoadCompleted(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData
+            ) {
+                if (mediaLoadData.dataType == C.DATA_TYPE_MEDIA) {
+                    dbgMediaOk++
+                    dbgMediaBytes += loadEventInfo.bytesLoaded
+                } else {
+                    dbgManifestOk++
+                }
+            }
+
+            override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
+                var total = 0
+                var selected = 0
+                for (g in tracks.groups) {
+                    if (g.type == C.TRACK_TYPE_AUDIO) {
+                        total++
+                        if (g.isSelected) selected++
+                    }
+                }
+                dbgAudioTracks = total
+                dbgAudioSelected = selected
+            }
+
             override fun onLoadError(
                 eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: LoadEventInfo,
@@ -283,6 +325,7 @@ class RadioService : MediaSessionService() {
         resolveJob?.cancel()
         cancelReconnect()
         cancelBufferWatchdog()
+        resetDbg()
         player?.stop()
         stopWeb()
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
@@ -353,6 +396,22 @@ class RadioService : MediaSessionService() {
         lastLoadError = ""
     }
 
+    private fun resetDbg() {
+        dbgStarted = 0
+        dbgManifestOk = 0
+        dbgMediaOk = 0
+        dbgMediaBytes = 0L
+        dbgAudioTracks = -1
+        dbgAudioSelected = -1
+    }
+
+    // ملخص بالعربي لإيه اللي حصل فعلًا في التحميل، عشان نعرف السبب لو البث فضل واقف
+    private fun diagSummary(): String {
+        val tr = if (dbgAudioTracks < 0) "المسارات لسه ما اتحددتش" else "مسارات الصوت: $dbgAudioTracks (مختار $dbgAudioSelected)"
+        return "قايمة البث اتحمّلت $dbgManifestOk مرة، وملفات الصوت والفيديو اتحمّل منها $dbgMediaOk (${dbgMediaBytes / 1024} ك.ب)، " +
+            "وبدأ تحميل $dbgStarted، $tr. الاتصال: ${DmDataSource.lastInfo}"
+    }
+
     private fun hostOf(u: String): String =
         try { java.net.URI(u).host ?: "السيرفر" } catch (e: Exception) { "السيرفر" }
 
@@ -382,7 +441,7 @@ class RadioService : MediaSessionService() {
             if (webMode || playlist.getOrNull(currentIndex)?.id != station.id) return@Runnable
             if (exo.playWhenReady && !exo.isPlaying) {
                 val why = "التحميل واقف: مفيش صوت بعد 45 ثانية من " + hostOf(lastPlayableUrl) +
-                    (if (lastLoadError.isNotBlank()) " ($lastLoadError)" else "")
+                    (if (lastLoadError.isNotBlank()) " ($lastLoadError)" else "") + ". " + diagSummary()
                 exo.stop()
                 handleFailure(station, why)
             }
@@ -427,7 +486,7 @@ class RadioService : MediaSessionService() {
         reconnectAttempts += 1
         val delays = longArrayOf(2000L, 3000L, 5000L, 8000L, 12000L, 15000L)
         val delayMs = delays[(reconnectAttempts - 1).coerceIn(0, delays.lastIndex)]
-        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = (if (reason != null) "تعذر فتح البث: ${reason.take(140)}. " else "البث انقطع، ") + "جاري إعادة الاتصال ($reconnectAttempts)...")
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = (if (reason != null) "تعذر فتح البث: ${reason.take(420)}. " else "البث انقطع، ") + "جاري إعادة الاتصال ($reconnectAttempts)...")
         val r = Runnable {
             reconnectRunnable = null
             if (playlist.getOrNull(currentIndex)?.id == station.id) {

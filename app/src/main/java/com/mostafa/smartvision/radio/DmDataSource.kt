@@ -36,6 +36,7 @@ class DmDataSource(private val headerProfile: () -> Int) : BaseDataSource(true) 
     companion object {
         private const val UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+        @Volatile var lastInfo: String = "المصدر لسه ما اتفتحش"
         private val noSniHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
         private val tlsFactory: SSLSocketFactory by lazy {
             val cx = SSLContext.getInstance("TLSv1.2")
@@ -165,13 +166,17 @@ class DmDataSource(private val headerProfile: () -> Int) : BaseDataSource(true) 
         val host = uri.host ?: throw IOException("رابط من غير اسم سيرفر")
         val order = if (noSniHosts.contains(host)) listOf(true, false) else listOf(false, true)
         var err: IOException? = null
+        val t0 = System.currentTimeMillis()
         for (noSni in order) {
+            val name = if (noSni) "no-SNI" else "العادي"
             try {
                 val r = if (noSni) viaNoSni(uri, ds) else viaDefault(uri, ds)
                 if (noSni) noSniHosts.add(host) else noSniHosts.remove(host)
+                lastInfo = "$name مع $host رد ${r.code} في ${System.currentTimeMillis() - t0} مللي"
                 return r
             } catch (e: IOException) {
                 err = e
+                lastInfo = "فشل $name مع $host: ${e.javaClass.simpleName} بعد ${System.currentTimeMillis() - t0} مللي"
             }
         }
         throw err ?: IOException("فشل الاتصال")
