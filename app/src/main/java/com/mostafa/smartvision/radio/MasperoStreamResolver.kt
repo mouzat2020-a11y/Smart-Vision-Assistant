@@ -430,7 +430,7 @@ object MasperoStreamResolver {
     // وبنفحص قايمة الوسائط: لازم يكون فيها مقطعين على الأقل ومتكونش منتهية، وإلا يبقى البث واقف أو المعرّف قديم.
     private fun refineHls(masterUrl: String, ref: String?, videoId: String): Hls {
         return try {
-            val txt = httpGetRetry(masterUrl, ref)
+            val txt = getPlaylist(masterUrl, ref)
             var mediaUrl = masterUrl
             var mediaTxt = txt
             var kind = "قايمة وسائط مباشرة"
@@ -441,22 +441,38 @@ object MasperoStreamResolver {
                     return Hls(masterUrl, true)
                 }
                 mediaUrl = pick
-                mediaTxt = httpGetRetry(pick, ref)
+                mediaTxt = getPlaylist(pick, ref)
                 kind = "قايمة رئيسية ثم قايمة وسائط"
             }
             val segs = Regex("#EXTINF").findAll(mediaTxt).count()
             val ended = mediaTxt.contains("#EXT-X-ENDLIST")
             val first = mediaTxt.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
                 ?.takeLast(40) ?: "-"
+            val tags = mediaTxt.lines().map { it.trim() }
+                .filter { it.startsWith("#") && !it.startsWith("#EXTINF") }
+                .take(8).joinToString(" ").take(220)
             lastInfo = "معرّف $videoId: $kind، مقاطع: $segs، منتهية: " + (if (ended) "أيوه" else "لأ") +
                 "، تشفير: " + (if (mediaTxt.contains("#EXT-X-KEY")) "أيوه" else "لأ") +
                 "، مقطع تهيئة: " + (if (mediaTxt.contains("#EXT-X-MAP")) "أيوه" else "لأ") +
-                "، أول مقطع: $first"
+                "، أول مقطع: $first، رؤوس القايمة: $tags"
             Hls(mediaUrl, segs >= 2 && !ended)
         } catch (e: Exception) {
             lastInfo = "معرّف $videoId: تعذّر فحص القايمة (" + (e.message ?: "خطأ") + ")"
             Hls(masterUrl, true)
         }
+    }
+
+    // سيرفر قوايم Dailymotion ممكن يرفض (403) لو بعتنا Referer غلط، فنجرّب من غير Referer أولًا زي الإضافة
+    private fun getPlaylist(url: String, ref: String?): String {
+        var last: Exception? = null
+        for (r in listOf<String?>(null, "https://www.dailymotion.com/", ref)) {
+            try {
+                return httpGetRetry(url, r)
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        throw last ?: IllegalStateException("خطأ في الاتصال")
     }
 
     private fun absUrl(base: String, rel: String): String {
