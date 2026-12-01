@@ -26,6 +26,7 @@ import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -357,8 +358,10 @@ class RadioService : MediaSessionService() {
                 val exo = player ?: return@onSuccess
                 lastPlayableUrl = playableUrl
                 updateState(playerType = "ExoPlayer", streamType = streamTypeOf(playableUrl))
-                val item = MediaItem.Builder()
-                    .setUri(playableUrl)
+                val itemBuilder = MediaItem.Builder().setUri(playableUrl)
+                // روابط HLS من Dailymotion ممكن ما يبقاش في آخرها .m3u8 واضح، فنحدد النوع بنفسنا
+                if (playableUrl.lowercase().contains(".m3u8")) itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                val item = itemBuilder
                     .setMediaMetadata(
                         MediaMetadata.Builder()
                             .setTitle(station.displayName())

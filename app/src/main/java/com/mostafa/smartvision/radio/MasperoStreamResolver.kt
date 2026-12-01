@@ -121,6 +121,8 @@ object MasperoStreamResolver {
                         return@runCatching dmUrl
                     }
                     errs.add("المعرّف المحفوظ مرضيش")
+                    savedDailymotionIds.remove(url)
+                    if (ctx != null) idPrefs(ctx).edit().remove(url).apply()
                 }
                 // 2) المتصفح الداخلي: بيفتح الصفحة ويقرا معرّف الفيديو بعد ما الجافاسكريبت يشتغل
                 if (ctx != null) {
@@ -369,14 +371,77 @@ object MasperoStreamResolver {
             val raw = runCatching { httpGetRetry(metaUrl, ref) }.getOrNull() ?: continue
             val cleaned = cleanHtml(raw)
             val autoMatch = autoRegex.find(cleaned)?.groupValues?.getOrNull(1)
-            if (!autoMatch.isNullOrBlank()) return autoMatch
+            if (!autoMatch.isNullOrBlank()) {
+                refineHls(autoMatch, ref)?.let { return it }
+                continue
+            }
 
             for (m in anyUrlRegex.findAll(cleaned)) {
                 val u = m.groupValues[1]
-                if (u.contains("m3u8", ignoreCase = true)) return u
+                if (u.contains("m3u8", ignoreCase = true)) {
+                    refineHls(u, ref)?.let { return it }
+                    break
+                }
             }
         }
         return null
+    }
+
+    // زي إضافة الـ Lua: لو الرابط قايمة رئيسية نختار منها قايمة الصوت (أو أقل جودة)، وبكده الراديو ما يحمّلش فيديو.
+    // ونتأكد إن القايمة فيها مقاطع فعلًا. لو مفيش مقاطع (بث واقف أو معرّف قديم) بنرجّع null عشان نجرّب معرّف تاني.
+    private fun refineHls(masterUrl: String, ref: String?): String? {
+        return try {
+            val txt = httpGetRetry(masterUrl, ref)
+            var mediaUrl = masterUrl
+            var mediaTxt = txt
+            if (txt.contains("#EXT-X-STREAM-INF")) {
+                val pick = pickVariant(masterUrl, txt) ?: return masterUrl
+                mediaUrl = pick
+                mediaTxt = httpGetRetry(pick, ref)
+            }
+            if (!mediaTxt.contains("#EXTINF")) null else mediaUrl
+        } catch (e: Exception) {
+            masterUrl
+        }
+    }
+
+    private fun absUrl(base: String, rel: String): String {
+        return try {
+            URL(URL(base), rel.trim()).toString()
+        } catch (e: Exception) {
+            rel.trim()
+        }
+    }
+
+    private fun pickVariant(masterUrl: String, txt: String): String? {
+        val lines = txt.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        // 1) قايمة صوت مستقلة
+        var audio: String? = null
+        for (line in lines) {
+            if (line.contains("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO")) {
+                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
+                if (uri != null && (audio == null || line.contains("DEFAULT=YES"))) audio = uri
+            }
+        }
+        if (audio != null) return absUrl(masterUrl, audio)
+        // 2) أقل جودة من غير RESOLUTION (صوت فقط غالبًا)، وإلا أقل جودة
+        var best: Pair<String, Long>? = null
+        var bestNoRes: Pair<String, Long>? = null
+        var pendingBw: Long? = null
+        var pendingRes = false
+        for (line in lines) {
+            if (line.startsWith("#EXT-X-STREAM-INF")) {
+                pendingBw = Regex("BANDWIDTH=(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 999_999_999L
+                pendingRes = line.contains("RESOLUTION=")
+            } else if (!line.startsWith("#") && pendingBw != null) {
+                val cand = absUrl(masterUrl, line)
+                val bw: Long = pendingBw
+                if (!pendingRes && (bestNoRes == null || bw < bestNoRes.second)) bestNoRes = cand to bw
+                if (best == null || bw < best.second) best = cand to bw
+                pendingBw = null
+            }
+        }
+        return (bestNoRes ?: best)?.first
     }
 
     // طلبات الصفحات بتبعت هيدرز المتصفح (زي الإضافة)، وطلبات بيانات Dailymotion بتبعت Referer وOrigin
