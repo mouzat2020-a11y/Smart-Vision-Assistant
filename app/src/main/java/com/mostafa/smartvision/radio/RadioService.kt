@@ -412,7 +412,7 @@ class RadioService : MediaSessionService() {
     private fun diagSummary(): String {
         val tr = if (dbgAudioTracks < 0) "المسارات لسه ما اتحددتش" else "مسارات الصوت: $dbgAudioTracks (مختار $dbgAudioSelected)"
         return "قايمة البث اتحمّلت $dbgManifestOk مرة، وملفات الصوت والفيديو اتحمّل منها $dbgMediaOk (${dbgMediaBytes / 1024} ك.ب)، " +
-            "وبدأ تحميل $dbgStarted، $tr. الاتصال: ${DmDataSource.lastInfo}"
+            "وبدأ تحميل $dbgStarted، $tr. الاتصال: ${DmDataSource.lastInfo}. البث: ${MasperoStreamResolver.lastInfo}"
     }
 
     private fun hostOf(u: String): String =

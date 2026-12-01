@@ -24,6 +24,12 @@ object MasperoStreamResolver {
 
     private data class CachedLink(val resolvedUrl: String, val timestampMs: Long)
 
+    // رابط HLS اتحلّ، و valid معناها إن قايمة الوسائط فيها مقاطع كفاية ومش منتهية (يعني بث شغّال فعلًا)
+    private data class Hls(val url: String, val valid: Boolean)
+
+    // وصف آخر قايمة بث اتفحصت (بيظهر في رسالة الراديو لو التشغيل وقف)
+    @Volatile var lastInfo: String = "مفيش قايمة اتفحصت لسه"
+
     private val resolvedCache = ConcurrentHashMap<String, CachedLink>()
     private val savedDailymotionIds = ConcurrentHashMap<String, String>()
 
@@ -71,8 +77,8 @@ object MasperoStreamResolver {
 
     // اللي بتقبله صفحة ماسبيرو في المتصفح الداخلي: معرّف Dailymotion بس (راديو مصر ممكن كمان رابط بث مباشر)
     private fun acceptMasp(url: String, html: String): String? {
-        val id = extractDailymotionIdFromHtml(html)
-        if (id != null) return "DM:$id"
+        val ids = extractAllDailymotionIds(html)
+        if (ids.isNotEmpty()) return "DM:" + ids.joinToString(",")
         if (url.contains("radiomasr.net", ignoreCase = true)) {
             val urlRegex = Regex("""https?://[^\s"'<>\\]+""")
             for (m in urlRegex.findAll(html)) {
@@ -112,31 +118,37 @@ object MasperoStreamResolver {
         runCatching {
             if (isMaspPage(url)) {
                 val errs = ArrayList<String>()
-                // 1) المعرّف المحفوظ: أسرع طريق وبيتخطى الصفحة
+                var loose: Hls? = null
+
+                fun done(h: Hls, id: String?): String {
+                    if (id != null) saveId(ctx, url, id)
+                    resolvedCache[url] = CachedLink(h.url, now)
+                    return h.url
+                }
+
+                // 1) المعرّف المحفوظ: لازم يطلع بث شغّال فعلًا، وإلا بنمسحه
                 val saved = getSavedId(ctx, url)
                 if (saved != null) {
-                    val dmUrl = fetchDailymotionHls(saved, url)
-                    if (dmUrl != null) {
-                        resolvedCache[url] = CachedLink(dmUrl, now)
-                        return@runCatching dmUrl
-                    }
-                    errs.add("المعرّف المحفوظ مرضيش")
+                    val h = fetchDailymotionHlsEx(saved, url)
+                    if (h != null && h.valid) return@runCatching done(h, saved)
+                    errs.add("المعرّف المحفوظ مفيهوش بث شغّال")
                     savedDailymotionIds.remove(url)
                     if (ctx != null) idPrefs(ctx).edit().remove(url).apply()
+                    if (h != null && loose == null) loose = h
                 }
-                // 2) المتصفح الداخلي: بيفتح الصفحة ويقرا معرّف الفيديو بعد ما الجافاسكريبت يشتغل
+
+                // 2) المتصفح الداخلي: بيفتح الصفحة ويقرا كل معرّفات الفيديو بعد ما الجافاسكريبت يشتغل
                 if (ctx != null) {
                     val found = webViewHtml(ctx, url) { h -> acceptMasp(url, h) }
                     if (found != null) {
                         if (found.startsWith("DM:")) {
-                            val id = found.substring(3)
-                            val dmUrl = fetchDailymotionHls(id, url)
-                            if (dmUrl != null) {
-                                saveId(ctx, url, id)
-                                resolvedCache[url] = CachedLink(dmUrl, now)
-                                return@runCatching dmUrl
+                            for (id in found.substring(3).split(",").take(4)) {
+                                if (id.isBlank() || id == saved) continue
+                                val h = fetchDailymotionHlsEx(id, url) ?: continue
+                                if (h.valid) return@runCatching done(h, id)
+                                if (loose == null) loose = h
                             }
-                            errs.add("Dailymotion مرضيش يجهّز البث ($id)")
+                            errs.add("المتصفح لقى معرّفات ومفيش فيها بث شغّال")
                         } else {
                             val direct = found.substring(4)
                             resolvedCache[url] = CachedLink(direct, now)
@@ -146,18 +158,19 @@ object MasperoStreamResolver {
                         errs.add("المتصفح الداخلي ما لقيش الفيديو")
                     }
                 }
+
                 // 3) آخر محاولة: تحميل الصفحة مباشرة بهيدرز المتصفح
                 try {
                     val html = cleanHtml(httpGet(url, referer = null, page = true, fast = true))
-                    val id = extractDailymotionIdFromHtml(html)
-                    if (id != null) {
-                        val dmUrl = fetchDailymotionHls(id, url)
-                        if (dmUrl != null) {
-                            saveId(ctx, url, id)
-                            resolvedCache[url] = CachedLink(dmUrl, now)
-                            return@runCatching dmUrl
+                    val ids = extractAllDailymotionIds(html)
+                    if (ids.isNotEmpty()) {
+                        for (id in ids.take(4)) {
+                            if (id == saved) continue
+                            val h = fetchDailymotionHlsEx(id, url) ?: continue
+                            if (h.valid) return@runCatching done(h, id)
+                            if (loose == null) loose = h
                         }
-                        errs.add("Dailymotion مرضيش يجهّز البث ($id)")
+                        errs.add("الصفحة فيها معرّفات ومفيش فيها بث شغّال")
                     } else {
                         val direct = extractDirectMediaFromHtml(html, url)
                         if (direct != null) {
@@ -169,6 +182,10 @@ object MasperoStreamResolver {
                 } catch (e: Exception) {
                     errs.add("الصفحة: " + (e.message ?: "خطأ"))
                 }
+
+                // لو مفيش بث مؤكد، نجرّب أحسن رابط لقيناه (مش بنحفظ معرّفه)
+                val l = loose
+                if (l != null) return@runCatching done(l, null)
                 throw IllegalStateException(errs.joinToString(" | "))
             }
 
@@ -292,6 +309,26 @@ object MasperoStreamResolver {
         return null
     }
 
+    // كل معرّفات Dailymotion اللي في الصفحة (من غير تكرار)، عشان نجرّب كل واحد لحد ما نلاقي بث شغّال
+    private fun extractAllDailymotionIds(html: String): List<String> {
+        val patterns = listOf(
+            Regex("""dailymotion\.com/embed/video/(\w+)"""),
+            Regex("""dailymotion\.com/video/(\w+)"""),
+            Regex("""dailymotion\.com/player/[^"'<>\s]*[?&;]video=(\w+)"""),
+            Regex("""[?&;]video=(x\w+)"""),
+            Regex("""["']video[Ii]d["']\s*[:=]\s*["'](x\w+)["']"""),
+            Regex("""data-video[\w-]*=["'](x\w+)["']""")
+        )
+        val out = LinkedHashSet<String>()
+        for (p in patterns) {
+            for (m in p.findAll(html)) {
+                val id = m.groupValues.getOrNull(1)
+                if (!id.isNullOrBlank()) out.add(id)
+            }
+        }
+        return out.toList()
+    }
+
     private fun extractDailymotionIdFromHtml(html: String): String? {
         val patterns = listOf(
             Regex("""dailymotion\.com/embed/video/(\w+)"""),
@@ -349,7 +386,10 @@ object MasperoStreamResolver {
         return null
     }
 
-    private fun fetchDailymotionHls(videoId: String, pageUrl: String): String? {
+    private fun fetchDailymotionHls(videoId: String, pageUrl: String): String? =
+        fetchDailymotionHlsEx(videoId, pageUrl)?.url
+
+    private fun fetchDailymotionHlsEx(videoId: String, pageUrl: String): Hls? {
         val base = "https://www.dailymotion.com/player/metadata/video/$videoId"
         val cleanPage = pageUrl.substringBefore("?")
         val encodedPage = URLEncoder.encode(cleanPage, "UTF-8")
@@ -372,15 +412,14 @@ object MasperoStreamResolver {
             val cleaned = cleanHtml(raw)
             val autoMatch = autoRegex.find(cleaned)?.groupValues?.getOrNull(1)
             if (!autoMatch.isNullOrBlank()) {
-                refineHls(autoMatch, ref)?.let { return it }
-                continue
+                // أول قايمة لقيناها هي اللي بنفحصها (باقي المحاولات بتدّي نفس البث)
+                return refineHls(autoMatch, ref, videoId)
             }
 
             for (m in anyUrlRegex.findAll(cleaned)) {
                 val u = m.groupValues[1]
                 if (u.contains("m3u8", ignoreCase = true)) {
-                    refineHls(u, ref)?.let { return it }
-                    break
+                    return refineHls(u, ref, videoId)
                 }
             }
         }
@@ -388,20 +427,35 @@ object MasperoStreamResolver {
     }
 
     // زي إضافة الـ Lua: لو الرابط قايمة رئيسية نختار منها قايمة الصوت (أو أقل جودة)، وبكده الراديو ما يحمّلش فيديو.
-    // ونتأكد إن القايمة فيها مقاطع فعلًا. لو مفيش مقاطع (بث واقف أو معرّف قديم) بنرجّع null عشان نجرّب معرّف تاني.
-    private fun refineHls(masterUrl: String, ref: String?): String? {
+    // وبنفحص قايمة الوسائط: لازم يكون فيها مقطعين على الأقل ومتكونش منتهية، وإلا يبقى البث واقف أو المعرّف قديم.
+    private fun refineHls(masterUrl: String, ref: String?, videoId: String): Hls {
         return try {
             val txt = httpGetRetry(masterUrl, ref)
             var mediaUrl = masterUrl
             var mediaTxt = txt
+            var kind = "قايمة وسائط مباشرة"
             if (txt.contains("#EXT-X-STREAM-INF")) {
-                val pick = pickVariant(masterUrl, txt) ?: return masterUrl
+                val pick = pickVariant(masterUrl, txt)
+                if (pick == null) {
+                    lastInfo = "معرّف $videoId: قايمة رئيسية من غير روابط"
+                    return Hls(masterUrl, true)
+                }
                 mediaUrl = pick
                 mediaTxt = httpGetRetry(pick, ref)
+                kind = "قايمة رئيسية ثم قايمة وسائط"
             }
-            if (!mediaTxt.contains("#EXTINF")) null else mediaUrl
+            val segs = Regex("#EXTINF").findAll(mediaTxt).count()
+            val ended = mediaTxt.contains("#EXT-X-ENDLIST")
+            val first = mediaTxt.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                ?.takeLast(40) ?: "-"
+            lastInfo = "معرّف $videoId: $kind، مقاطع: $segs، منتهية: " + (if (ended) "أيوه" else "لأ") +
+                "، تشفير: " + (if (mediaTxt.contains("#EXT-X-KEY")) "أيوه" else "لأ") +
+                "، مقطع تهيئة: " + (if (mediaTxt.contains("#EXT-X-MAP")) "أيوه" else "لأ") +
+                "، أول مقطع: $first"
+            Hls(mediaUrl, segs >= 2 && !ended)
         } catch (e: Exception) {
-            masterUrl
+            lastInfo = "معرّف $videoId: تعذّر فحص القايمة (" + (e.message ?: "خطأ") + ")"
+            Hls(masterUrl, true)
         }
     }
 
