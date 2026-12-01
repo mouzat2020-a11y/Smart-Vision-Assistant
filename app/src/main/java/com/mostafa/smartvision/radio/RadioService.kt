@@ -33,6 +33,7 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -78,6 +79,8 @@ class RadioService : MediaSessionService() {
     private var sleepRunnable: Runnable? = null
     private var reconnectRunnable: Runnable? = null
     private var lastPlayableUrl: String = ""
+    private var bufferWatchdog: Runnable? = null
+    private var lastFailReason: String = ""
 
     @Volatile private var recActive = false
     @Volatile private var recCancel = false
@@ -119,6 +122,17 @@ class RadioService : MediaSessionService() {
                     spec.withAdditionalHeaders(
                         mapOf("Referer" to "https://www.aljazeera.net/", "Origin" to "https://www.aljazeera.net")
                     )
+                } else if (host.contains("dailymotion") || host.contains("dmcdn") || host.contains("maspero")) {
+                    // زي إضافة الـ Lua: أول محاولة من غير ترويسات، والمحاولات اللي بعدها بتجرّب Referer مختلف
+                    when (reconnectAttempts % 3) {
+                        1 -> spec.withAdditionalHeaders(
+                            mapOf("Referer" to "https://www.dailymotion.com/", "Origin" to "https://www.dailymotion.com")
+                        )
+                        2 -> spec.withAdditionalHeaders(
+                            mapOf("Referer" to "https://www.maspero.eg/", "Origin" to "https://www.maspero.eg")
+                        )
+                        else -> spec
+                    }
                 } else {
                     spec
                 }
@@ -148,6 +162,7 @@ class RadioService : MediaSessionService() {
                         updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "جاري الاتصال بـ $title...")
                     }
                     Player.STATE_READY -> if (station != null) {
+                        cancelBufferWatchdog()
                         reconnectAttempts = 0
                         store.clearDeadUrl(station.streamUrl)
                         updateState(
@@ -192,7 +207,8 @@ class RadioService : MediaSessionService() {
             override fun onPlayerError(error: PlaybackException) {
                 if (webMode) return
                 val station = playlist.getOrNull(currentIndex) ?: return
-                handleFailure(station)
+                cancelBufferWatchdog()
+                handleFailure(station, describeError(error))
             }
         })
 
@@ -235,6 +251,7 @@ class RadioService : MediaSessionService() {
     private fun playStationInternal(station: RadioStation, useFallback: Boolean) {
         resolveJob?.cancel()
         cancelReconnect()
+        cancelBufferWatchdog()
         player?.stop()
         stopWeb()
         val rawUrl = if (useFallback && !station.fallbackUrl.isNullOrBlank()) station.fallbackUrl else station.streamUrl
@@ -278,6 +295,7 @@ class RadioService : MediaSessionService() {
                 exo.setMediaItem(item)
                 exo.prepare()
                 exo.playWhenReady = true
+                armBufferWatchdog(station)
             }.onFailure {
                 if (!useFallback && !station.fallbackUrl.isNullOrBlank() && station.fallbackUrl != station.streamUrl) {
                     usingFallback = true
@@ -290,32 +308,79 @@ class RadioService : MediaSessionService() {
         }
     }
 
-    private fun handleFailure(station: RadioStation) {
+    private fun hostOf(u: String): String =
+        try { java.net.URI(u).host ?: "السيرفر" } catch (e: Exception) { "السيرفر" }
+
+    // سبب الفشل بالعربي (بدل الصمت): نوع الخطأ وكود رد السيرفر لو موجود واسم السيرفر
+    private fun describeError(e: PlaybackException): String {
+        val http = generateSequence(e as Throwable) { it.cause }
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull()
+        val why = when {
+            http != null -> "السيرفر رفض الطلب (HTTP ${http.responseCode})"
+            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "انتهت مهلة الاتصال"
+            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "فشل الاتصال بالسيرفر"
+            e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                e.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "صيغة البث مش مفهومة"
+            e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED -> "تعذّر فك تشفير الصوت"
+            else -> e.errorCodeName
+        }
+        return why + " من " + hostOf(lastPlayableUrl)
+    }
+
+    // لو البث فضل يحمّل 30 ثانية من غير ما يطلع صوت، نعتبره فشل ونقول السبب بدل ما يفضل معلّق
+    private fun armBufferWatchdog(station: RadioStation) {
+        cancelBufferWatchdog()
+        val r = Runnable {
+            bufferWatchdog = null
+            val exo = player ?: return@Runnable
+            if (webMode || playlist.getOrNull(currentIndex)?.id != station.id) return@Runnable
+            if (exo.playbackState != Player.STATE_READY) {
+                exo.stop()
+                handleFailure(station, "التحميل واقف: مفيش صوت بعد 30 ثانية من " + hostOf(lastPlayableUrl))
+            }
+        }
+        bufferWatchdog = r
+        mainHandler.postDelayed(r, 30_000L)
+    }
+
+    private fun cancelBufferWatchdog() {
+        bufferWatchdog?.let { mainHandler.removeCallbacks(it) }
+        bufferWatchdog = null
+    }
+
+    private fun handleFailure(station: RadioStation, reason: String? = null) {
         if (playlist.getOrNull(currentIndex)?.id != station.id) return
         if (!usingFallback && !station.fallbackUrl.isNullOrBlank() && station.fallbackUrl != station.streamUrl) {
             usingFallback = true
             updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "بجرب الرابط البديل لـ ${station.displayName()}...")
             playStationInternal(station, useFallback = true)
         } else {
-            scheduleReconnect(station)
+            scheduleReconnect(station, reason)
         }
     }
 
     private fun scheduleReconnect(station: RadioStation, reason: String? = null) {
         if (playlist.getOrNull(currentIndex)?.id != station.id) return
         cancelReconnect()
+        // الرابط اللي اتحلّ قبل كده ممكن يكون هو سبب الفشل، فنمسحه عشان المحاولة الجاية تحلّه من جديد
+        MasperoStreamResolver.forget(station.streamUrl)
+        station.fallbackUrl?.let { MasperoStreamResolver.forget(it) }
+        if (!reason.isNullOrBlank()) lastFailReason = reason
         if (reconnectAttempts >= MAX_RECONNECTS) {
             store.markDeadUrl(station.streamUrl)
             updateState(
                 isPlaying = false, isPaused = false, isBuffering = false,
-                msg = "البث توقف بعد عدة محاولات. المحطة اتعلّمت إنها لا تعمل حاليًا. اضغط تشغيل لإعادة المحاولة"
+                msg = "البث توقف بعد عدة محاولات. المحطة اتعلّمت إنها لا تعمل حاليًا." +
+                    (if (lastFailReason.isNotBlank()) " آخر سبب: $lastFailReason." else "") +
+                    " اضغط تشغيل لإعادة المحاولة"
             )
             return
         }
         reconnectAttempts += 1
         val delays = longArrayOf(2000L, 3000L, 5000L, 8000L, 12000L, 15000L)
         val delayMs = delays[(reconnectAttempts - 1).coerceIn(0, delays.lastIndex)]
-        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = (if (reason != null) "تعذر فتح البث: $reason. " else "البث انقطع، ") + "جاري إعادة الاتصال ($reconnectAttempts)...")
+        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = (if (reason != null) "تعذر فتح البث: ${reason.take(140)}. " else "البث انقطع، ") + "جاري إعادة الاتصال ($reconnectAttempts)...")
         val r = Runnable {
             reconnectRunnable = null
             if (playlist.getOrNull(currentIndex)?.id == station.id) {
@@ -383,6 +448,7 @@ class RadioService : MediaSessionService() {
     fun stopPlayback() {
         resolveJob?.cancel()
         cancelReconnect()
+        cancelBufferWatchdog()
         stopRecording()
         player?.stop()
         stopWeb()

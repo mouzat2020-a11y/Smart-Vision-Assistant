@@ -40,6 +40,11 @@ object MasperoStreamResolver {
             l.contains("dai.ly/")
     }
 
+    // مسح الرابط المحلول من الذاكرة (لو التشغيل فشل بيه) عشان المحاولة الجاية تحلّه من جديد
+    fun forget(url: String) {
+        resolvedCache.remove(url)
+    }
+
     // صفحات ماسبيرو وراديو مصر: بتتحل زي إضافة الـ Lua (معرّف محفوظ، ثم المتصفح الداخلي، ثم الصفحة)
     private fun isMaspPage(url: String): Boolean {
         val l = url.lowercase()
