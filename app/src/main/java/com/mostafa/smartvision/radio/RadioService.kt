@@ -36,6 +36,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -81,6 +84,7 @@ class RadioService : MediaSessionService() {
     private var lastPlayableUrl: String = ""
     private var bufferWatchdog: Runnable? = null
     private var lastFailReason: String = ""
+    private var lastLoadError: String = ""
 
     @Volatile private var recActive = false
     @Volatile private var recCancel = false
@@ -159,10 +163,10 @@ class RadioService : MediaSessionService() {
                 val title = station?.displayName().orEmpty()
                 when (state) {
                     Player.STATE_BUFFERING -> if (station != null) {
-                        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = "جاري الاتصال بـ $title...")
+                        updateState(isPlaying = false, isPaused = false, isBuffering = true, msg = connectingMsg(title))
+                        if (bufferWatchdog == null) armBufferWatchdog(station)
                     }
                     Player.STATE_READY -> if (station != null) {
-                        cancelBufferWatchdog()
                         reconnectAttempts = 0
                         store.clearDeadUrl(station.streamUrl)
                         updateState(
@@ -212,6 +216,26 @@ class RadioService : MediaSessionService() {
             }
         })
 
+        // ExoPlayer بيعيد محاولات تحميل البث كتير من غير ما يطلّع خطأ، فبنلتقط أخطاء التحميل ونعرضها
+        exo.addAnalyticsListener(object : AnalyticsListener {
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: java.io.IOException,
+                wasCanceled: Boolean
+            ) {
+                if (webMode || wasCanceled) return
+                val code = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val host = loadEventInfo.uri.host ?: "السيرفر"
+                lastLoadError = (if (code != null) "HTTP $code" else error.javaClass.simpleName) + " من " + host
+                val station = playlist.getOrNull(currentIndex) ?: return
+                if (_playbackState.value.isBuffering) {
+                    updateState(msg = connectingMsg(station.displayName()))
+                }
+            }
+        })
+
         player = exo
         mediaSession = MediaSession.Builder(this, exo).build()
     }
@@ -245,6 +269,7 @@ class RadioService : MediaSessionService() {
         currentIndex = index.coerceIn(0, stations.lastIndex)
         usingFallback = false
         reconnectAttempts = 0
+        resetDiag()
         playStationInternal(playlist[currentIndex], useFallback = false)
     }
 
@@ -308,6 +333,20 @@ class RadioService : MediaSessionService() {
         }
     }
 
+    // رسالة "جاري الاتصال" بتفضل فيها آخر مشكلة وعدد المحاولات، عشان السبب يبان حتى لو الرسالة اتبدّلت بسرعة
+    private fun connectingMsg(title: String): String {
+        val extra = ArrayList<String>()
+        if (reconnectAttempts > 0) extra.add("محاولة $reconnectAttempts")
+        if (lastLoadError.isNotBlank()) extra.add("آخر خطأ تحميل: $lastLoadError")
+        else if (lastFailReason.isNotBlank()) extra.add("آخر مشكلة: $lastFailReason")
+        return "جاري الاتصال بـ $title..." + (if (extra.isEmpty()) "" else " (" + extra.joinToString("، ") + ")")
+    }
+
+    private fun resetDiag() {
+        lastFailReason = ""
+        lastLoadError = ""
+    }
+
     private fun hostOf(u: String): String =
         try { java.net.URI(u).host ?: "السيرفر" } catch (e: Exception) { "السيرفر" }
 
@@ -335,9 +374,11 @@ class RadioService : MediaSessionService() {
             bufferWatchdog = null
             val exo = player ?: return@Runnable
             if (webMode || playlist.getOrNull(currentIndex)?.id != station.id) return@Runnable
-            if (exo.playbackState != Player.STATE_READY) {
+            if (exo.playWhenReady && !exo.isPlaying) {
+                val why = "التحميل واقف: مفيش صوت بعد 30 ثانية من " + hostOf(lastPlayableUrl) +
+                    (if (lastLoadError.isNotBlank()) " ($lastLoadError)" else "")
                 exo.stop()
-                handleFailure(station, "التحميل واقف: مفيش صوت بعد 30 ثانية من " + hostOf(lastPlayableUrl))
+                handleFailure(station, why)
             }
         }
         bufferWatchdog = r
@@ -434,6 +475,7 @@ class RadioService : MediaSessionService() {
         currentIndex = (currentIndex + 1) % playlist.size
         usingFallback = false
         reconnectAttempts = 0
+        resetDiag()
         playStationInternal(playlist[currentIndex], useFallback = false)
     }
 
@@ -442,6 +484,7 @@ class RadioService : MediaSessionService() {
         currentIndex = if (currentIndex - 1 < 0) playlist.lastIndex else currentIndex - 1
         usingFallback = false
         reconnectAttempts = 0
+        resetDiag()
         playStationInternal(playlist[currentIndex], useFallback = false)
     }
 
