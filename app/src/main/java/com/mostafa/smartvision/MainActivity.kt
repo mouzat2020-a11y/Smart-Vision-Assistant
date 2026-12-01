@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.mostafa.smartvision.radio.RadioService
 import com.mostafa.smartvision.radio.RadioStore
@@ -27,7 +28,10 @@ import kotlinx.coroutines.launch
 class MainActivity : Activity() {
     private lateinit var page: Page
     private val tabButtons = ArrayList<Button>()
-    private val tabNames = listOf("الصور", "المساعدات والكتابة", "الصوت", "الأخبار", "الراديو والقنوات", "الفيديو")
+    // 3 تبويبات بس: الرؤية (0)، الراديو (1)، الصوت (2). الإعدادات والأخبار في زر القائمة فوق.
+    private val tabNames = listOf("الرؤية", "الراديو", "الصوت")
+    private val tabDescs = listOf("الصور والفيديو والكاميرا", "المحطات والقنوات", "القراءة والكتابة والمستندات")
+    private val radioTab = 1
 
     private val imageTools = listOf(
         Pair("currency", "التعرف على العملات الورقية"),
@@ -41,8 +45,8 @@ class MainActivity : Activity() {
         Pair("translate", "ترجمة النص الموجود داخل صورة")
     )
 
-    // أيقونة لكل تبويب (الصور، المساعدات والكتابة، الصوت، الأخبار، الراديو، الفيديو)
-    private val tabIcons = listOf(R.drawable.tab_images, R.drawable.tab_help, R.drawable.tab_audio, R.drawable.tab_news, R.drawable.tab_radio, R.drawable.tab_video)
+    // أيقونة لكل تبويب (الرؤية، الراديو، الصوت)
+    private val tabIcons = listOf(R.drawable.tab_images, R.drawable.tab_radio, R.drawable.tab_audio)
 
     private val dailyTools = listOf(
         Pair("find", "ابحث عن شيء في المكان"),
@@ -77,29 +81,34 @@ class MainActivity : Activity() {
 
     private fun build() {
         page = Page(this, "المساعد البصري الذكي")
-        // التبويبات في صفين ثابتين (3 في كل صف) من غير تمرير، عشان قارئ الشاشة يشوف كل التبويبات دايمًا بنفس الترتيب
-        val rows = listOf(LinearLayout(this), LinearLayout(this))
-        for (r in rows) {
-            r.orientation = LinearLayout.HORIZONTAL
-            r.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
+        // زر القائمة في أول الشاشة (الإعدادات وقراءة الأخبار): زر عادي بيوصله قارئ الشاشة أول حاجة، من غير سحب من حافة الشاشة
+        val menuBtn = Button(this)
+        menuBtn.text = "القائمة: الإعدادات وقراءة الأخبار"
+        menuBtn.textSize = 16f
+        menuBtn.isAllCaps = false
+        menuBtn.setOnClickListener { showMainMenu() }
+        page.root.addView(menuBtn, 0, LinearLayout.LayoutParams(-1, -2))
+
+        // 3 تبويبات في صف واحد ثابت من غير تمرير
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.layoutDirection = View.LAYOUT_DIRECTION_RTL
         for (i in tabNames.indices) {
             val b = Button(this)
             b.text = tabNames[i]
             b.isAllCaps = false
-            b.textSize = 14f
-            // الأيقونة فوق اسم التبويب للعين فقط، والنص والوصف الصوتي زي ما هم
+            b.textSize = 16f
+            // الأيقونة فوق اسم التبويب للعين فقط، والوصف الصوتي بيتحط في showTab
             val icon = resources.getDrawable(tabIcons[i], theme)
-            val sz = (28 * resources.displayMetrics.density).toInt()
+            val sz = (32 * resources.displayMetrics.density).toInt()
             icon.setBounds(0, 0, sz, sz)
             b.setCompoundDrawablesRelative(null, icon, null, null)
             b.compoundDrawablePadding = (4 * resources.displayMetrics.density).toInt()
             b.setOnClickListener { showTab(i) }
-            rows[i / 3].addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
             tabButtons.add(b)
         }
-        page.bottom.addView(rows[0])
-        page.bottom.addView(rows[1])
+        page.bottom.addView(row)
 
         // أزرار الراديو: إيقاف/تشغيل، إيقاف مؤقت/استئناف، مؤقت النوم (فوق أزرار التبويبات)
         radioBar = LinearLayout(this)
@@ -140,10 +149,9 @@ class MainActivity : Activity() {
         radioRow2.addView(btnRadioSleep, LinearLayout.LayoutParams(0, -2, 1f))
         radioBar.addView(radioRow2)
 
-        page.bottomButton("الإعدادات") { startActivity(Intent(this, SettingsActivity::class.java)) }
         // شريط الراديو في آخر الشاشة، فوق أزرار الرئيسية والنظرة العامة والرجوع
         page.bottom.addView(radioBar)
-        showTab(0)
+        showTab(0, false)
     }
 
     private var curTab = -1
@@ -158,6 +166,8 @@ class MainActivity : Activity() {
     private var radioSrv: RadioService? = null
     private var radioBound = false
     private var radioActive = false
+    // الراديو بيطلّع صوت فعلًا (مش بس بيتصل أو واقف مؤقتًا): ده الوحيد اللي بيمنع نغمات التبويبات
+    private var radioAudible = false
     private var lastRadioMsg = ""
     private var pendingRadioAction: (() -> Unit)? = null
     private var radioJob: Job? = null
@@ -226,6 +236,7 @@ class MainActivity : Activity() {
         radioJob = radioScope.launch {
             s.playbackState.collectLatest { st ->
                 radioActive = st.isPlaying || st.isPaused || st.isBuffering
+                radioAudible = st.isPlaying
                 btnRadioStop.text = if (radioActive) "إيقاف" else "تشغيل"
                 btnRadioPause.text = if (st.isPaused) "استئناف" else "إيقاف مؤقت"
                 btnRadioRecord.text = if (st.isRecording) "إيقاف التسجيل" else "تسجيل"
@@ -241,7 +252,7 @@ class MainActivity : Activity() {
 
     // الشريط بيظهر في تبويب الراديو، وفي أي تبويب تاني لو الراديو شغّال
     private fun updateRadioBar() {
-        radioBar.visibility = if (curTab == 4 || radioActive) View.VISIBLE else View.GONE
+        radioBar.visibility = if (curTab == radioTab || radioActive) View.VISIBLE else View.GONE
     }
 
     private fun withRadio(action: (RadioService) -> Unit) {
@@ -318,57 +329,34 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showTab(i: Int) {
-        // نغمة إخبارية لما ننتقل لتبويب الأخبار (مش كل مرة بنضغط عليه وإحنا فيه)
-        if (i == 3 && curTab != 3) NewsJingle.play()
-        if (i == 4 && curTab != 4) RadioJingle.play()
+    private fun showTab(i: Int, withSound: Boolean = true) {
+        // نغمة دخول لكل تبويب لما ننتقل له (مش كل مرة بنضغط عليه وإحنا فيه).
+        // مفيش نغمة لو الراديو شغّال أو القراءة الصوتية شغّالة، ولا عند فتح التطبيق (له نغمته الخاصة).
+        if (withSound && i != curTab && !radioAudible && !Speaker.isSpeaking()) {
+            if (i == 0) TabJingle.playVision() else if (i == radioTab) RadioJingle.play() else TabJingle.playAudio()
+        }
         curTab = i
         updateRadioBar()
         for (k in tabButtons.indices) {
             val sel = (k == i)
             tabButtons[k].isSelected = sel
-            tabButtons[k].contentDescription = "تبويب " + tabNames[k] + (if (sel) "، التبويب الحالي" else "")
+            tabButtons[k].contentDescription = "تبويب " + tabNames[k] + "، " + tabDescs[k] + (if (sel) "، التبويب الحالي" else "")
             tabButtons[k].alpha = if (sel) 1.0f else 0.65f
         }
         page.content.removeAllViews()
         if (i == 0) {
-            page.section("وصف الصور")
+            page.section("وصف الصور والمشاهد")
             page.button("وصف صورة من المعرض") { launch("describe", "gallery") }
             page.button("وصف المشهد بالكاميرا") { launch("describe", "camera") }
-            page.section("أدوات الصور المتخصصة")
-            for (t in imageTools) {
-                page.button(t.second) { launch(t.first, "") }
-            }
             page.button("الدردشة مع صورة (اسأل عن صورة)") { launch("chat", "") }
+            page.section("الفيديو")
+            page.button("وصف فيديو من الجهاز") { openVideo("pick") }
+            page.button("وصف أو تلخيص رابط يوتيوب") { openVideo("link") }
+            page.button("عرض آخر وصف فيديو") { openVideo("last") }
+            page.section("أدوات أخرى بالكاميرا والصور")
+            page.button("أدوات الصور المتخصصة (" + imageTools.size + " أدوات): عملات وألوان ونصوص وغيرها") { showImageToolsMenu() }
+            page.button("مساعدات الحياة اليومية (" + dailyTools.size + " أدوات): دواء ولافتات وملابس وغيرها") { showDailyToolsMenu() }
         } else if (i == 1) {
-            page.section("المستندات")
-            page.button("قراءة ملف PDF") { openPdfReader() }
-            page.section("مساعدات الحياة اليومية")
-            for (t in dailyTools) {
-                page.button(t.second) { launch(t.first, "") }
-            }
-            page.section("الكتابة والترجمة والأسئلة")
-            page.button("الكتابة بالذكاء الاصطناعي") { launch("write", "") }
-            page.button("ترجمة نص") { launch("translate_text", "") }
-            page.button("اسأل الذكاء الاصطناعي") { launch("ask", "") }
-        } else if (i == 2) {
-            page.section("الصوت")
-            page.button("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
-        } else if (i == 3) {
-            page.section("الأخبار (" + (NewsData.NAMES[NewsData.activeCountry(this)] ?: "") + ")")
-            val secs = NewsSources.buildSections(NewsData.activeCountry(this))
-            for (k in secs.indices) {
-                page.button(secs[k].name) {
-                    startActivity(Intent(this, NewsActivity::class.java).putExtra("section", k))
-                }
-            }
-            page.button("إعدادات الأخبار") {
-                startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "settings"))
-            }
-            page.button("مساعدة: شرح قارئ الأخبار") {
-                startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
-            }
-        } else if (i == 4) {
             page.section("الراديو والقنوات")
             page.button("إذاعات ماسبيرو") { openRadio("masp") }
             page.button("المحطات الرقمية والخاصة (الباقي)") { openRadio("other") }
@@ -379,11 +367,94 @@ class MainActivity : Activity() {
             page.button("القنوات التلفزيونية المصرية (صوت فقط)") { openRadio("tv:eg") }
             page.button("قنوات تلفزيونية عربية (صوت فقط)") { openRadio("tv:all") }
         } else {
-            page.section("الفيديو")
-            page.button("وصف فيديو من الجهاز") { openVideo("pick") }
-            page.button("وصف أو تلخيص رابط يوتيوب") { openVideo("link") }
-            page.button("عرض آخر وصف فيديو") { openVideo("last") }
+            page.section("القراءة الصوتية")
+            page.button("تحويل النص إلى صوت") { startActivity(Intent(this, TtsActivity::class.java)) }
+            page.button("قراءة ملف PDF") { openPdfReader() }
+            page.section("الكتابة والترجمة والأسئلة")
+            page.button("الكتابة بالذكاء الاصطناعي") { launch("write", "") }
+            page.button("ترجمة نص") { launch("translate_text", "") }
+            page.button("اسأل الذكاء الاصطناعي") { launch("ask", "") }
         }
+    }
+
+    // ---------- القوائم (نوافذ فيها أزرار مستقلة، وقارئ الشاشة بيقرأ عنوان النافذة أول ما تتفتح) ----------
+    private fun mi(label: String, action: () -> Unit): Pair<String, () -> Unit> {
+        return Pair(label, action)
+    }
+
+    private fun showMenu(title: String, intro: String, items: List<Pair<String, () -> Unit>>) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        box.setPadding(24, 8, 24, 8)
+        if (intro.isNotEmpty()) {
+            val t = TextView(this)
+            t.text = intro
+            t.textSize = 16f
+            t.setPadding(8, 8, 8, 12)
+            box.addView(t)
+        }
+        var dlg: AlertDialog? = null
+        for (item in items) {
+            val b = Button(this)
+            b.text = item.first
+            b.textSize = 16f
+            b.isAllCaps = false
+            b.setOnClickListener {
+                dlg?.dismiss()
+                item.second()
+            }
+            box.addView(b)
+        }
+        val sv = ScrollView(this)
+        sv.addView(box)
+        val d = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(sv)
+            .setNegativeButton("إغلاق", null)
+            .create()
+        dlg = d
+        d.show()
+    }
+
+    private fun showMainMenu() {
+        val country = NewsData.NAMES[NewsData.activeCountry(this)] ?: ""
+        showMenu("القائمة", "", listOf(
+            mi("الإعدادات: المفاتيح والنغمات والخصوصية وغيرها") { startActivity(Intent(this, SettingsActivity::class.java)) },
+            mi("قراءة الأخبار (" + country + "): الأقسام والإعدادات والمساعدة") { showNewsMenu() }
+        ))
+    }
+
+    private fun showNewsMenu() {
+        // نغمة الأخبار لما نفتح قايمة الأخبار
+        NewsJingle.play()
+        val country = NewsData.NAMES[NewsData.activeCountry(this)] ?: ""
+        val secs = NewsSources.buildSections(NewsData.activeCountry(this))
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        for (k in secs.indices) {
+            items.add(mi(secs[k].name) {
+                startActivity(Intent(this, NewsActivity::class.java).putExtra("section", k))
+            })
+        }
+        items.add(mi("إعدادات الأخبار") {
+            startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "settings"))
+        })
+        items.add(mi("مساعدة: شرح قارئ الأخبار") {
+            startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
+        })
+        showMenu("قراءة الأخبار (" + country + ")", "اختار قسم الأخبار اللي تحب تسمعه.", items)
+    }
+
+    private fun showImageToolsMenu() {
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        for (t in imageTools) items.add(mi(t.second) { launch(t.first, "") })
+        showMenu("أدوات الصور المتخصصة", "اختار الأداة، وبعدها تختار الصورة من المعرض أو الكاميرا.", items)
+    }
+
+    private fun showDailyToolsMenu() {
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        for (t in dailyTools) items.add(mi(t.second) { launch(t.first, "") })
+        showMenu("مساعدات الحياة اليومية", "اختار المساعدة اللي محتاجها.", items)
     }
 
     private fun openVideo(action: String) {
