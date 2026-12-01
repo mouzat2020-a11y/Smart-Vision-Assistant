@@ -31,6 +31,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -143,8 +144,13 @@ class RadioService : MediaSessionService() {
             }
         )
 
+        // سيرفرات Dailymotion (زي cdndirector) بتتفتح بمصدر مخصوص بيجرّب الاتصال العادي ثم no-SNI زي إضافة الـ Lua
+        val routed = DataSource.Factory {
+            RoutingDataSource(withHeaders.createDataSource(), DmDataSource { reconnectAttempts })
+        }
+
         val exo = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(withHeaders))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(routed))
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -375,14 +381,14 @@ class RadioService : MediaSessionService() {
             val exo = player ?: return@Runnable
             if (webMode || playlist.getOrNull(currentIndex)?.id != station.id) return@Runnable
             if (exo.playWhenReady && !exo.isPlaying) {
-                val why = "التحميل واقف: مفيش صوت بعد 30 ثانية من " + hostOf(lastPlayableUrl) +
+                val why = "التحميل واقف: مفيش صوت بعد 45 ثانية من " + hostOf(lastPlayableUrl) +
                     (if (lastLoadError.isNotBlank()) " ($lastLoadError)" else "")
                 exo.stop()
                 handleFailure(station, why)
             }
         }
         bufferWatchdog = r
-        mainHandler.postDelayed(r, 30_000L)
+        mainHandler.postDelayed(r, 45_000L)
     }
 
     private fun cancelBufferWatchdog() {
