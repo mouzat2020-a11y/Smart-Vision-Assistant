@@ -1,6 +1,15 @@
 name: Convert currency model
 on:
   workflow_dispatch:
+    inputs:
+      precision:
+        description: "fp16 = smaller file (recommended), fp32 = original size"
+        required: true
+        default: fp16
+        type: choice
+        options:
+          - fp16
+          - fp32
 permissions:
   contents: write
 jobs:
@@ -31,52 +40,139 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install ultralytics onnx onnxslim onnxruntime numpy
-      - name: Convert to ONNX and write model info
+          pip install ultralytics onnx onnxslim onnxruntime numpy pillow onnxconverter-common
+      - name: Build the model files
+        env:
+          PRECISION: ${{ inputs.precision }}
         run: |
-          mkdir -p app/src/main/assets
           python - <<'PY'
+          import os
           import shutil
+          import hashlib
           import numpy as np
+          import onnx
           import onnxruntime as ort
           from ultralytics import YOLO
 
+          precision = os.environ.get("PRECISION", "fp16").strip()
+          os.makedirs("models", exist_ok=True)
+
           model = YOLO("best.pt")
           names = model.names
-          print("class names:", names)
-          path = model.export(format="onnx", imgsz=640, opset=17, simplify=True, dynamic=False, half=False)
-          print("exported to:", path)
+          p32 = str(model.export(format="onnx", imgsz=640, opset=17, simplify=True, dynamic=False, half=False))
+          size32 = os.path.getsize(p32)
+          print("fp32 model:", p32, size32)
 
-          sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+
+          def make_inputs():
+              arrs = []
+              if os.path.exists("fp16_check.jpg"):
+                  from PIL import Image
+                  im = Image.open("fp16_check.jpg").convert("RGB")
+                  w, h = im.size
+                  tw = w // 4
+                  th = h // 4
+                  for r in range(4):
+                      for c in range(4):
+                          t = im.crop((c * tw, r * th, (c + 1) * tw, (r + 1) * th)).resize((640, 640))
+                          a = np.asarray(t, dtype=np.float32) / 255.0
+                          arrs.append(a.transpose(2, 0, 1)[None, ...].copy())
+              rs = np.random.RandomState(0)
+              arrs.append(rs.rand(1, 3, 640, 640).astype(np.float32))
+              arrs.append(np.full((1, 3, 640, 640), 0.447, dtype=np.float32))
+              return arrs
+
+
+          def run_all(path, arrs):
+              sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+              name = sess.get_inputs()[0].name
+              return [sess.run(None, {name: a})[0] for a in arrs]
+
+
+          final_path = p32
+          final_precision = "fp32"
+          notes = []
+
+          if precision == "fp16":
+              try:
+                  from onnxconverter_common import float16
+                  try:
+                      m16 = float16.convert_float_to_float16(onnx.load(p32), keep_io_types=True)
+                  except Exception as e1:
+                      print("first fp16 attempt failed:", e1)
+                      m16 = float16.convert_float_to_float16(onnx.load(p32), keep_io_types=True, disable_shape_infer=True)
+                  p16 = "models/_candidate_fp16.onnx"
+                  onnx.save(m16, p16)
+                  arrs = make_inputs()
+                  ref = run_all(p32, arrs)
+                  out = run_all(p16, arrs)
+                  worst = 0.0
+                  compared = 0
+                  agree = 0
+                  finite = True
+                  for a, b in zip(ref, out):
+                      if not np.isfinite(b).all():
+                          finite = False
+                      sa = a[0, 4:, :]
+                      sb = b[0, 4:, :]
+                      worst = max(worst, float(np.max(np.abs(sa - sb))))
+                      ia = np.unravel_index(int(np.argmax(sa)), sa.shape)
+                      ib = np.unravel_index(int(np.argmax(sb)), sb.shape)
+                      ca = float(sa[ia])
+                      cb = float(sb[ib])
+                      if ca >= 0.3:
+                          compared += 1
+                          if ia[0] == ib[0] and abs(ca - cb) < 0.05:
+                              agree += 1
+                  ok = finite and worst <= 0.05 and agree == compared
+                  notes.append("fp16 check: test inputs=" + str(len(arrs)) + ", worst score difference=" + str(round(worst, 5)) + ", confident cases agreeing=" + str(agree) + "/" + str(compared) + ", all finite=" + str(finite))
+                  if compared == 0:
+                      notes.append("warning: no confident test case, the check is weak")
+                  if ok:
+                      final_path = p16
+                      final_precision = "fp16"
+                  else:
+                      notes.append("fp16 failed the check, so fp32 is used")
+              except Exception as e:
+                  notes.append("fp16 conversion failed, so fp32 is used: " + str(e))
+          else:
+              notes.append("fp32 requested")
+
+          shutil.copy(final_path, "models/currency_model.onnx")
+          if os.path.exists("models/_candidate_fp16.onnx"):
+              os.remove("models/_candidate_fp16.onnx")
+          with open("models/currency_labels.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(str(names[i]) for i in sorted(names)) + "\n")
+          sha = hashlib.sha256(open("models/currency_model.onnx", "rb").read()).hexdigest()
+          with open("models/currency_model.sha256", "w") as f:
+              f.write(sha + "  currency_model.onnx\n")
+
+          sess = ort.InferenceSession("models/currency_model.onnx", providers=["CPUExecutionProvider"])
           inp = sess.get_inputs()[0]
-          outs = sess.get_outputs()
-          dummy = np.zeros((1, 3, 640, 640), dtype=np.float32)
-          result = sess.run(None, {inp.name: dummy})
-
+          res = sess.run(None, {inp.name: np.zeros((1, 3, 640, 640), dtype=np.float32)})
           lines = []
-          lines.append("ultralytics model file: best.pt")
-          lines.append("input name: " + str(inp.name))
-          lines.append("input shape: " + str(inp.shape))
-          lines.append("input type: " + str(inp.type))
-          for o, r in zip(outs, result):
-              lines.append("output name: " + str(o.name) + " declared shape: " + str(o.shape) + " real shape on test run: " + str(list(r.shape)))
-          lines.append("class count: " + str(len(names)))
+          lines.append("published precision: " + final_precision)
+          lines.append("published size bytes: " + str(os.path.getsize("models/currency_model.onnx")))
+          lines.append("fp32 size bytes: " + str(size32))
+          lines.append("input: " + str(inp.name) + " " + str(inp.shape))
+          lines.append("output real shape: " + str(list(res[0].shape)))
           lines.append("class names in order: " + ", ".join(str(names[i]) for i in sorted(names)))
-          open("app/src/main/assets/currency_model_info.txt", "w", encoding="utf-8").write("\n".join(lines) + "\n")
-          open("app/src/main/assets/currency_labels.txt", "w", encoding="utf-8").write("\n".join(str(names[i]) for i in sorted(names)) + "\n")
-          shutil.copy(str(path), "app/src/main/assets/currency_model.onnx")
+          for n in notes:
+              lines.append(n)
+          with open("models/currency_model_info.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
           print("\n".join(lines))
           PY
-          ls -l app/src/main/assets
       - name: Show model info in the run summary
         run: |
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          cat app/src/main/assets/currency_model_info.txt >> "$GITHUB_STEP_SUMMARY"
+          cat models/currency_model_info.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-      - name: Save the converted model in the project
+      - name: Publish the model files in the project
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/src/main/assets/currency_model.onnx app/src/main/assets/currency_labels.txt app/src/main/assets/currency_model_info.txt
-          git commit -m "Add offline currency model (ONNX)" || echo "Nothing new to save"
+          git rm -f --ignore-unmatch app/src/main/assets/currency_model.onnx app/src/main/assets/currency_labels.txt app/src/main/assets/currency_model_info.txt
+          git add models/currency_model.onnx models/currency_labels.txt models/currency_model.sha256 models/currency_model_info.txt
+          git commit -m "Publish currency model files (the app downloads them once)" || echo "Nothing new to save"
           git push
