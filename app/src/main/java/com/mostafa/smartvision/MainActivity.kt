@@ -554,6 +554,11 @@ class MainActivity : Activity() {
             Ui.message(this, "مفتاح الذكاء الاصطناعي", "أضف مفتاحًا لمزود واحد على الأقل من الإعدادات أولًا.")
             return
         }
+        // التعرف على العملات: شاشة الكاميرا الخاصة بالعملات مع العداد التراكمي
+        if (mode == "currency" && source.isEmpty()) {
+            startActivity(Intent(this, CurrencyActivity::class.java))
+            return
+        }
         val i = Intent(this, WorkActivity::class.java)
         i.putExtra("mode", mode)
         i.putExtra("source", source)
