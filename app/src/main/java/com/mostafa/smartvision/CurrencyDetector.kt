@@ -14,6 +14,11 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.YuvImage
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.nio.FloatBuffer
 
 // نتيجة التعرف على صورة واحدة: قيمة الفئة بالجنيه (5 أو 10 ...) ودرجة الثقة من 0 إلى 1
@@ -38,10 +43,22 @@ class CurrencyDetector(private val ctx: Context) {
     @Volatile
     var failed = false
 
-    // تحميل النموذج من داخل التطبيق (بياخد ثواني، فبيتنادى من خيط خلفي)
+    // النموذج لسه مش متنزّل على الجهاز
+    @Volatile
+    var missing = false
+
+    // تحميل النموذج من ملفات الجهاز (بعد ما يتنزّل مرة واحدة). بياخد ثواني، فبيتنادى من خيط خلفي
     fun load() {
+        failed = false
+        missing = false
+        ready = false
         try {
-            val labels = ctx.assets.open("currency_labels.txt").bufferedReader().readLines()
+            if (!CurrencyModelStore.isReady(ctx)) {
+                missing = true
+                return
+            }
+            val dir = CurrencyModelStore.dir(ctx)
+            val labels = File(dir, CurrencyModelStore.LABELS).readLines()
             values.clear()
             for (l in labels) {
                 val name = l.trim()
@@ -50,7 +67,7 @@ class CurrencyDetector(private val ctx: Context) {
                 values.add(digits.toIntOrNull() ?: 0)
             }
             val e = OrtEnvironment.getEnvironment()
-            val bytes = ctx.assets.open("currency_model.onnx").use { it.readBytes() }
+            val bytes = File(dir, CurrencyModelStore.MODEL).readBytes()
             val opts = OrtSession.SessionOptions()
             opts.setIntraOpNumThreads(4)
             val s = e.createSession(bytes, opts)
@@ -208,5 +225,102 @@ class CurrencyDetector(private val ctx: Context) {
     companion object {
         const val SIZE = 640
         const val STILL_OK = 0.5f
+    }
+}
+
+// تنزيل نموذج التعرف مرة واحدة وحفظه على الجهاز. بعد كده التعرف بيشتغل من غير إنترنت.
+// الملفات بتتحمّل من مجلد models في مشروع GitHub (بيتجهّز بـ workflow اسمه Convert currency model).
+object CurrencyModelStore {
+    private const val BASE = "https://raw.githubusercontent.com/mouzat2020-a11y/Smart-Vision-Assistant/main/models/"
+    private const val SHA = "currency_model.sha256"
+    const val MODEL = "currency_model.onnx"
+    const val LABELS = "currency_labels.txt"
+
+    fun dir(ctx: Context): File {
+        val d = File(ctx.filesDir, "currency_model")
+        if (!d.exists()) d.mkdirs()
+        return d
+    }
+
+    fun isReady(ctx: Context): Boolean {
+        val d = dir(ctx)
+        val m = File(d, MODEL)
+        val l = File(d, LABELS)
+        return m.exists() && m.length() > 1000000L && l.exists() && l.length() > 0L
+    }
+
+    private fun open(url: String): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 20000
+        c.readTimeout = 30000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", "SmartVision")
+        val code = c.responseCode
+        if (code != 200) throw java.io.IOException("HTTP " + code)
+        return c
+    }
+
+    private fun readText(url: String): String {
+        val c = open(url)
+        return c.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    // بيرجع null لو التنزيل نجح، أو رسالة الخطأ. الملف بيتتأكد منه بالبصمة (SHA-256) قبل ما يتحفظ
+    fun download(ctx: Context, cancelled: () -> Boolean, onProgress: (Int) -> Unit): String? {
+        val d = dir(ctx)
+        val part = File(d, MODEL + ".part")
+        try {
+            val expected = readText(BASE + SHA).trim().lowercase().take(64)
+            if (expected.length != 64) return "ملف التحقق على GitHub غير صالح"
+            val conn = open(BASE + MODEL)
+            val total = conn.contentLengthLong
+            val md = MessageDigest.getInstance("SHA-256")
+            var done = 0L
+            var lastPct = -1
+            conn.inputStream.use { ins ->
+                FileOutputStream(part).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        if (cancelled()) {
+                            return "تم إلغاء التنزيل"
+                        }
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        md.update(buf, 0, n)
+                        done += n
+                        if (total > 0) {
+                            val pct = (done * 100 / total).toInt()
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
+                    }
+                }
+            }
+            val actual = md.digest().joinToString("") { "%02x".format(it) }
+            if (actual != expected) {
+                part.delete()
+                return "الملف المنزّل تالف، حاول مرة أخرى"
+            }
+            val labels = readText(BASE + LABELS)
+            if (labels.trim().isEmpty()) {
+                part.delete()
+                return "ملف أسماء الفئات فاضي"
+            }
+            File(d, LABELS).writeText(labels)
+            val dest = File(d, MODEL)
+            if (!part.renameTo(dest)) {
+                part.delete()
+                return "تعذر حفظ النموذج على الجهاز"
+            }
+            return null
+        } catch (e: Exception) {
+            try { part.delete() } catch (x: Exception) {}
+            val m = e.message
+            if (m != null && m.contains("HTTP 404")) return "النموذج لسه مش مرفوع على GitHub"
+            return "تعذر التنزيل، تأكد من الإنترنت وحاول مرة أخرى"
+        }
     }
 }

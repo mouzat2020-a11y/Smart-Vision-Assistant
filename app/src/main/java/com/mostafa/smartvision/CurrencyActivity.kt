@@ -155,6 +155,10 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private val detector = CurrencyDetector(this)
     private val executor = Executors.newSingleThreadExecutor()
     private var continuous = true
+    @Volatile
+    private var downloading = false
+    @Volatile
+    private var cancelDownload = false
     private var frameRequested = false
     private var frameW = 0
     private var frameH = 0
@@ -199,6 +203,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var flashBtn: Button
     private lateinit var lensBtn: Button
     private lateinit var contBtn: Button
+    private lateinit var dlBtn: Button
 
     private val lightListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
@@ -246,6 +251,10 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         totalText.setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
         content.addView(totalText, LinearLayout.LayoutParams(-1, -2))
 
+        // زر تنزيل النموذج (بيظهر بس لو النموذج مش متنزّل)
+        dlBtn = addButton("", 17f) { startDownload() }
+        dlBtn.visibility = View.GONE
+
         surface = SurfaceView(this)
         surface.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         content.addView(surface, LinearLayout.LayoutParams(-1, (260 * density).toInt()))
@@ -269,6 +278,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         flashBtn = addButton("", 16f) { cycleFlash() }
         lensBtn = addButton("", 16f) { toggleLens() }
         contBtn = addButton("", 16f) { toggleContinuous() }
+        addButton("تحديث نموذج التعرف (إعادة تنزيل)", 16f) { startDownload() }
         addButton("رجوع", 16f) { finish() }
 
         setContentView(scroll)
@@ -341,6 +351,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         token++
+        cancelDownload = true
         Http.cancelOwner(ownerTag)
         // نقفل النموذج من نفس الخيط الخلفي عشان ما يتقفلش وهو شغال
         try {
@@ -887,7 +898,9 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
 
     // ---------------- التعرف التلقائي المستمر (من غير إنترنت) ----------------
     private fun updateContButton() {
-        if (detector.failed) {
+        if (detector.missing) {
+            contBtn.text = "التعرف التلقائي المستمر: محتاج تنزيل النموذج الأول"
+        } else if (detector.failed) {
             contBtn.text = "التعرف التلقائي المستمر: غير متاح، النموذج لم يتحمّل"
         } else if (!detector.ready) {
             contBtn.text = "التعرف التلقائي المستمر: النموذج بيتحمّل، استنى ثواني"
@@ -900,7 +913,13 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
 
     private fun toggleContinuous() {
         if (!detector.ready) {
-            if (detector.failed) say("نموذج التعرف بدون إنترنت غير متاح") else say("النموذج لسه بيتحمّل، استنى ثواني")
+            if (detector.missing) {
+                say("نموذج التعرف لسه مش متنزّل. اضغط تنزيل نموذج التعرف")
+            } else if (detector.failed) {
+                say("نموذج التعرف بدون إنترنت غير متاح")
+            } else {
+                say("النموذج لسه بيتحمّل، استنى ثواني")
+            }
             return
         }
         continuous = !continuous
@@ -913,17 +932,77 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         if (continuous) requestFrame()
     }
 
-    // لما النموذج يخلّص تحميل
+    // لما النموذج يخلّص تحميل (أو يتبيّن إنه مش متنزّل)
     private fun onModelLoaded() {
         if (isFinishing) return
         updateContButton()
+        updateDownloadButton()
         if (detector.ready) {
             if (continuous && previewing) {
                 say("التعرف التلقائي بدون إنترنت جاهز. وجّه الكاميرا للورقة")
                 requestFrame()
             }
+        } else if (detector.missing) {
+            say("نموذج التعرف بدون إنترنت لسه مش متنزّل على الجهاز. اضغط تنزيل نموذج التعرف، وده مرة واحدة بس. ولحد ما تنزّله زر تعرّف على الورقة بيستخدم الإنترنت")
         } else {
-            say("نموذج التعرف بدون إنترنت غير متاح. زر تعرّف على الورقة هيستخدم الإنترنت")
+            say("نموذج التعرف بدون إنترنت ما اشتغلش. اضغط إعادة تنزيل نموذج التعرف. ولحد ما تنزّله زر تعرّف على الورقة بيستخدم الإنترنت")
+        }
+    }
+
+    // ---------------- تنزيل النموذج (مرة واحدة) ----------------
+    private fun updateDownloadButton() {
+        if (downloading) return
+        if (detector.missing) {
+            dlBtn.visibility = View.VISIBLE
+            dlBtn.text = "تنزيل نموذج التعرف بدون إنترنت (مرة واحدة)"
+        } else if (detector.failed) {
+            dlBtn.visibility = View.VISIBLE
+            dlBtn.text = "إعادة تنزيل نموذج التعرف (النموذج الحالي لم يعمل)"
+        } else {
+            dlBtn.visibility = View.GONE
+        }
+    }
+
+    private fun startDownload() {
+        if (downloading) return
+        downloading = true
+        cancelDownload = false
+        dlBtn.isEnabled = false
+        say("بدأ تنزيل نموذج التعرف. ممكن ياخد دقيقة. بعد كده مش هتحتاج إنترنت للتعرف")
+        val appCtx = applicationContext
+        Thread {
+            var lastStep = 0
+            val err = CurrencyModelStore.download(appCtx, { cancelDownload }, { pct ->
+                runOnUiThread { status.text = "جاري تنزيل نموذج التعرف: " + pct + " بالمئة" }
+                // ننطق التقدم كل 25 بالمئة
+                val step = pct / 25
+                if (step > lastStep && pct < 100) {
+                    lastStep = step
+                    runOnUiThread { Speaker.speak("تم " + (step * 25) + " بالمئة") }
+                }
+            })
+            runOnUiThread { onDownloadFinished(err) }
+        }.start()
+    }
+
+    private fun onDownloadFinished(err: String?) {
+        downloading = false
+        dlBtn.isEnabled = true
+        if (isFinishing) return
+        if (err != null) {
+            updateDownloadButton()
+            say(err)
+            return
+        }
+        say("تم تنزيل نموذج التعرف. جاري تجهيزه")
+        try {
+            executor.execute {
+                // لو كان في نموذج قديم شغال نقفله الأول، وبعدين نحمّل الجديد
+                detector.close()
+                detector.load()
+                runOnUiThread { onModelLoaded() }
+            }
+        } catch (e: Exception) {
         }
     }
 
