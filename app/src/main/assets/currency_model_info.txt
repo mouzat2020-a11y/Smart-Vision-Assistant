@@ -1,0 +1,7 @@
+ultralytics model file: best.pt
+input name: images
+input shape: [1, 3, 640, 640]
+input type: tensor(float)
+output name: output0 declared shape: [1, 16, 8400] real shape on test run: [1, 16, 8400]
+class count: 12
+class names in order: 5_F, 5_B, 10_F, 10_B, 20_F, 20_B, 50_F, 50_B, 100_F, 100_B, 200_F, 200_B
