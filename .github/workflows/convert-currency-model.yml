@@ -14,13 +14,19 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Check the model file is uploaded
+      - name: Prepare the model file (join the uploaded parts if needed)
         run: |
           if [ ! -f best.pt ]; then
-            echo "best.pt is missing at the repository root. Upload it first."
-            exit 1
+            if ls best.pt.part* > /dev/null 2>&1; then
+              ls -l best.pt.part*
+              cat $(ls best.pt.part* | sort -V) > best.pt
+            else
+              echo "No best.pt and no best.pt.part files at the repository root. Upload them first."
+              exit 1
+            fi
           fi
           ls -l best.pt
+          echo "8c3f0fff5e79def4be9593eb91d6ae69815c2d49d9212ec6145fd048f9b9eb4e  best.pt" | sha256sum -c -
       - name: Install tools (CPU only)
         run: |
           python -m pip install --upgrade pip
