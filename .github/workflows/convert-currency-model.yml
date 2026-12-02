@@ -3,11 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       precision:
-        description: "fp16 = smaller file (recommended), fp32 = original size"
+        description: "int8 = smallest (recommended), fp16 = medium, fp32 = original size"
         required: true
-        default: fp16
+        default: int8
         type: choice
         options:
+          - int8
           - fp16
           - fp32
 permissions:
@@ -40,7 +41,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install ultralytics onnx onnxslim onnxruntime numpy pillow onnxconverter-common
+          pip install ultralytics onnx onnxslim onnxruntime numpy pillow
       - name: Build the model files
         env:
           PRECISION: ${{ inputs.precision }}
@@ -52,9 +53,10 @@ jobs:
           import numpy as np
           import onnx
           import onnxruntime as ort
+          from onnx import numpy_helper, helper, TensorProto
           from ultralytics import YOLO
 
-          precision = os.environ.get("PRECISION", "fp16").strip()
+          precision = os.environ.get("PRECISION", "int8").strip()
           os.makedirs("models", exist_ok=True)
 
           model = YOLO("best.pt")
@@ -62,6 +64,8 @@ jobs:
           p32 = str(model.export(format="onnx", imgsz=640, opset=17, simplify=True, dynamic=False, half=False))
           size32 = os.path.getsize(p32)
           print("fp32 model:", p32, size32)
+
+          MIN_ELEMS = 2048
 
 
           def make_inputs():
@@ -89,58 +93,119 @@ jobs:
               return [sess.run(None, {name: a})[0] for a in arrs]
 
 
+          def compress(src, dst, mode):
+              # ضغط الأوزان فقط: الأوزان بتتخزّن صغيرة وبترجع لحجمها الكامل وقت التشغيل، والحساب نفسه ما بيتغيّرش
+              m = onnx.load(src)
+              g = m.graph
+              blocked = set(i.name for i in g.input)
+              conv_w = set()
+              if mode == "int8":
+                  for n in g.node:
+                      if n.op_type == "Conv" and len(n.input) >= 2:
+                          conv_w.add(n.input[1])
+              keep = []
+              added = []
+              pre_nodes = []
+              n8 = 0
+              n16 = 0
+              for init in g.initializer:
+                  if init.data_type != TensorProto.FLOAT or init.name in blocked:
+                      keep.append(init)
+                      continue
+                  arr = numpy_helper.to_array(init)
+                  if arr.size < MIN_ELEMS or not np.isfinite(arr).all():
+                      keep.append(init)
+                      continue
+                  if mode == "int8" and init.name in conv_w and arr.ndim == 4:
+                      o = arr.shape[0]
+                      flat = arr.reshape(o, -1)
+                      amax = np.abs(flat).max(axis=1)
+                      scale = np.where(amax > 0, amax / 127.0, 1.0).astype(np.float32)
+                      q = np.clip(np.round(flat / scale[:, None]), -127, 127).astype(np.int8).reshape(arr.shape)
+                      qn = init.name + "__q8"
+                      sn = init.name + "__scale"
+                      added.append(numpy_helper.from_array(q, qn))
+                      added.append(numpy_helper.from_array(scale, sn))
+                      pre_nodes.append(helper.make_node("DequantizeLinear", [qn, sn], [init.name], axis=0, name=init.name + "__deq"))
+                      n8 += 1
+                  elif float(np.abs(arr).max()) < 60000.0:
+                      qn = init.name + "__f16"
+                      added.append(numpy_helper.from_array(arr.astype(np.float16), qn))
+                      pre_nodes.append(helper.make_node("Cast", [qn], [init.name], to=TensorProto.FLOAT, name=init.name + "__cast"))
+                      n16 += 1
+                  else:
+                      keep.append(init)
+              graph = helper.make_graph(
+                  pre_nodes + list(g.node),
+                  g.name,
+                  list(g.input),
+                  list(g.output),
+                  initializer=keep + added,
+                  value_info=list(g.value_info),
+              )
+              new_model = helper.make_model(graph, opset_imports=list(m.opset_import))
+              new_model.ir_version = m.ir_version
+              onnx.save(new_model, dst)
+              return n8, n16
+
+
+          def check(ref, cand_path, arrs, tol_worst, tol_conf):
+              out = run_all(cand_path, arrs)
+              worst = 0.0
+              compared = 0
+              agree = 0
+              finite = True
+              for a, b in zip(ref, out):
+                  if not np.isfinite(b).all():
+                      finite = False
+                  sa = a[0, 4:, :]
+                  sb = b[0, 4:, :]
+                  worst = max(worst, float(np.max(np.abs(sa - sb))))
+                  ia = np.unravel_index(int(np.argmax(sa)), sa.shape)
+                  ib = np.unravel_index(int(np.argmax(sb)), sb.shape)
+                  ca = float(sa[ia])
+                  cb = float(sb[ib])
+                  if ca >= 0.3:
+                      compared += 1
+                      if ia[0] == ib[0] and abs(ca - cb) < tol_conf:
+                          agree += 1
+              ok = finite and worst <= tol_worst and agree == compared
+              return ok, worst, agree, compared, finite
+
+
           final_path = p32
           final_precision = "fp32"
           notes = []
+          order = {"int8": ["int8", "fp16"], "fp16": ["fp16"], "fp32": []}.get(precision, ["fp16"])
+          notes.append("requested precision: " + precision)
 
-          if precision == "fp16":
-              try:
-                  from onnxconverter_common import float16
+          if order:
+              arrs = make_inputs()
+              ref = run_all(p32, arrs)
+              for mode in order:
                   try:
-                      m16 = float16.convert_float_to_float16(onnx.load(p32), keep_io_types=True)
-                  except Exception as e1:
-                      print("first fp16 attempt failed:", e1)
-                      m16 = float16.convert_float_to_float16(onnx.load(p32), keep_io_types=True, disable_shape_infer=True)
-                  p16 = "models/_candidate_fp16.onnx"
-                  onnx.save(m16, p16)
-                  arrs = make_inputs()
-                  ref = run_all(p32, arrs)
-                  out = run_all(p16, arrs)
-                  worst = 0.0
-                  compared = 0
-                  agree = 0
-                  finite = True
-                  for a, b in zip(ref, out):
-                      if not np.isfinite(b).all():
-                          finite = False
-                      sa = a[0, 4:, :]
-                      sb = b[0, 4:, :]
-                      worst = max(worst, float(np.max(np.abs(sa - sb))))
-                      ia = np.unravel_index(int(np.argmax(sa)), sa.shape)
-                      ib = np.unravel_index(int(np.argmax(sb)), sb.shape)
-                      ca = float(sa[ia])
-                      cb = float(sb[ib])
-                      if ca >= 0.3:
-                          compared += 1
-                          if ia[0] == ib[0] and abs(ca - cb) < 0.05:
-                              agree += 1
-                  ok = finite and worst <= 0.05 and agree == compared
-                  notes.append("fp16 check: test inputs=" + str(len(arrs)) + ", worst score difference=" + str(round(worst, 5)) + ", confident cases agreeing=" + str(agree) + "/" + str(compared) + ", all finite=" + str(finite))
-                  if compared == 0:
-                      notes.append("warning: no confident test case, the check is weak")
-                  if ok:
-                      final_path = p16
-                      final_precision = "fp16"
-                  else:
-                      notes.append("fp16 failed the check, so fp32 is used")
-              except Exception as e:
-                  notes.append("fp16 conversion failed, so fp32 is used: " + str(e))
-          else:
-              notes.append("fp32 requested")
+                      cand = "models/_candidate_" + mode + ".onnx"
+                      n8, n16 = compress(p32, cand, mode)
+                      if mode == "fp16":
+                          ok, worst, agree, compared, finite = check(ref, cand, arrs, 0.05, 0.05)
+                      else:
+                          ok, worst, agree, compared, finite = check(ref, cand, arrs, 0.3, 0.1)
+                      notes.append(mode + " candidate: size=" + str(os.path.getsize(cand)) + ", int8 tensors=" + str(n8) + ", fp16 tensors=" + str(n16) + ", worst score diff=" + str(round(worst, 5)) + ", confident cases agreeing=" + str(agree) + "/" + str(compared) + ", all finite=" + str(finite))
+                      if mode == "int8" and compared < 4:
+                          ok = False
+                          notes.append("int8 not accepted: too few confident test cases to trust it")
+                      if ok:
+                          final_path = cand
+                          final_precision = mode
+                          break
+                      notes.append(mode + " did not pass the check")
+                  except Exception as e:
+                      notes.append(mode + " failed: " + str(e))
 
           shutil.copy(final_path, "models/currency_model.onnx")
-          if os.path.exists("models/_candidate_fp16.onnx"):
-              os.remove("models/_candidate_fp16.onnx")
+          for f in os.listdir("models"):
+              if f.startswith("_candidate_"):
+                  os.remove(os.path.join("models", f))
           with open("models/currency_labels.txt", "w", encoding="utf-8") as f:
               f.write("\n".join(str(names[i]) for i in sorted(names)) + "\n")
           sha = hashlib.sha256(open("models/currency_model.onnx", "rb").read()).hexdigest()
