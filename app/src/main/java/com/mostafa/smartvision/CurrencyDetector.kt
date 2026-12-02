@@ -95,9 +95,13 @@ class CurrencyDetector(private val ctx: Context) {
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o) ?: return null
         var best: CurrencyHit? = null
         try {
-            for (rot in intArrayOf(0, 90, 180, 270)) {
-                val h = detect(bmp, rot)
-                if (h != null && (best == null || h.conf > best.conf)) best = h
+            // نجرّب الورقة بحجمها الكامل، وبعدين مصغّرة للنص (لأن النموذج اتدرّب على ورق صغير نسبيًا في الصورة)
+            for (zoom in floatArrayOf(1f, 0.5f)) {
+                for (rot in intArrayOf(0, 90, 180, 270)) {
+                    val h = detect(bmp, rot, zoom)
+                    if (h != null && (best == null || h.conf > best.conf)) best = h
+                    if (best != null && best.conf >= STILL_OK) break
+                }
                 if (best != null && best.conf >= STILL_OK) break
             }
         } finally {
@@ -107,10 +111,10 @@ class CurrencyDetector(private val ctx: Context) {
     }
 
     // يشغّل النموذج على صورة بعد تدويرها بزاوية معيّنة، ويرجع أفضل فئة أو null
-    fun detect(src: Bitmap, rotation: Int): CurrencyHit? {
+    fun detect(src: Bitmap, rotation: Int, zoom: Float = 1f): CurrencyHit? {
         val s = session ?: return null
         val e = env ?: return null
-        val input = prepare(src, rotation)
+        val input = prepare(src, rotation, zoom)
         var tensor: OnnxTensor? = null
         var result: OrtSession.Result? = null
         try {
@@ -132,8 +136,8 @@ class CurrencyDetector(private val ctx: Context) {
         }
     }
 
-    // تجهيز الصورة للنموذج: تدوير، ثم تصغير لـ 640×640 مع حواف رمادية (زي ما اتدرّب)
-    private fun prepare(src: Bitmap, rotation: Int): FloatArray {
+    // تجهيز الصورة للنموذج: تدوير، ثم تصغير لـ 640×640 مع حواف رمادية (زي ما اتدرّب). zoom أقل من 1 بيصغّر الصورة جوه الإطار
+    private fun prepare(src: Bitmap, rotation: Int, zoom: Float): FloatArray {
         var bmp = src
         var rotated = false
         if (rotation % 360 != 0) {
@@ -142,7 +146,7 @@ class CurrencyDetector(private val ctx: Context) {
             bmp = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
             rotated = true
         }
-        val scale = Math.min(SIZE.toFloat() / bmp.width, SIZE.toFloat() / bmp.height)
+        val scale = Math.min(SIZE.toFloat() / bmp.width, SIZE.toFloat() / bmp.height) * zoom
         val nw = Math.max(1, Math.round(bmp.width * scale))
         val nh = Math.max(1, Math.round(bmp.height * scale))
         val padX = (SIZE - nw) / 2
@@ -203,6 +207,6 @@ class CurrencyDetector(private val ctx: Context) {
 
     companion object {
         const val SIZE = 640
-        const val STILL_OK = 0.6f
+        const val STILL_OK = 0.5f
     }
 }

@@ -162,7 +162,21 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     // الحالات الثلاثة دي بتتعدّل من الخيط الخلفي بس
     private var rotationLock = -1
     private var cycleIndex = 0
+    private var zoomLock = 1f
     private var missCount = 0
+    // أرقام التشخيص (بتتكتب من الخيط الخلفي وبتتقري من زر حالة التعرف)
+    @Volatile
+    private var diagFrames = 0
+    @Volatile
+    private var diagTotalMs = 0L
+    @Volatile
+    private var diagLastValue = 0
+    @Volatile
+    private var diagLastConf = 0f
+    @Volatile
+    private var diagBestValue = 0
+    @Volatile
+    private var diagBestConf = 0f
     // تأكيد الورقة: لازم تتكرر في كذا إطار، وبعد ما تتعدّ لازم تشيلها من قدّام الكاميرا قبل الورقة اللي بعدها
     private val recent = ArrayList<Int>()
     private var waitingClear = false
@@ -240,6 +254,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         addButton("قول المجموع", 18f) { speakTotal() }
         addButton("حذف آخر ورقة", 16f) { undoLast() }
         addButton("تصفير العداد", 16f) { askReset() }
+        addButton("حالة التعرف", 16f) { speakDiag() }
 
         val sec = TextView(this)
         sec.text = "إعدادات الكاميرا"
@@ -797,6 +812,11 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
                 return@thread
             }
             // 2) النموذج مش متأكد: نسأل الذكاء الاصطناعي (يحتاج إنترنت)
+            if (off != null) {
+                runOnUiThread {
+                    if (my == token) say("النموذج المحلي مش متأكد، شايف " + candText(off.value, off.conf) + ". هسأل الإنترنت")
+                }
+            }
             var b64: String? = null
             try {
                 val f = File(cacheDir, "cur_" + Files.stamp() + ".jpg")
@@ -940,19 +960,38 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         try {
             val bmp = detector.nv21ToBitmap(frame, w, h)
             if (bmp != null) {
-                // الورقة ممكن تكون ماسكها بأي اتجاه: نجرّب الاتجاهات الأربعة بالتناوب، ولما نلاقيها نثبّت على اتجاهها
+                // الورقة ممكن تكون ماسكها بأي اتجاه وبأي حجم: نجرّب 4 اتجاهات × حجمين بالتناوب، ولما نلاقيها نثبّت عليهم
                 val k: Int
+                val z: Float
                 if (rotationLock >= 0) {
                     k = rotationLock
+                    z = zoomLock
                 } else {
-                    cycleIndex = (cycleIndex + 1) % 4
-                    k = cycleIndex
+                    cycleIndex = (cycleIndex + 1) % 8
+                    k = cycleIndex % 4
+                    z = if (cycleIndex < 4) 1f else 0.5f
                 }
-                val found = detector.detect(bmp, (base + k * 90) % 360)
+                val t0 = System.nanoTime()
+                val found = detector.detect(bmp, (base + k * 90) % 360, z)
+                val ms = (System.nanoTime() - t0) / 1000000L
                 bmp.recycle()
+                diagFrames = diagFrames + 1
+                diagTotalMs = diagTotalMs + ms
+                if (found != null) {
+                    diagLastValue = found.value
+                    diagLastConf = found.conf
+                    if (found.conf > diagBestConf) {
+                        diagBestConf = found.conf
+                        diagBestValue = found.value
+                    }
+                } else {
+                    diagLastValue = 0
+                    diagLastConf = 0f
+                }
                 if (found != null && found.conf >= FRAME_CONF) {
                     hit = found
                     rotationLock = k
+                    zoomLock = z
                     missCount = 0
                 } else if (rotationLock >= 0) {
                     missCount++
@@ -996,16 +1035,39 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         if (votes >= VOTES_NEEDED) registerNote(value)
     }
 
+    // ---------------- تشخيص: النموذج شايف إيه؟ ----------------
+    private fun candText(v: Int, conf: Float): String {
+        if (v == 0) return "مفيش حاجة"
+        return nameOf(v) + " بثقة " + (conf * 100).toInt() + " بالمئة"
+    }
+
+    private fun speakDiag() {
+        if (!detector.ready) {
+            say("نموذج التعرف مش جاهز لسه")
+            return
+        }
+        val frames = diagFrames
+        if (frames == 0) {
+            say("لسه ولا لقطة اتحللت. لو الكاميرا شغالة بقالها أكتر من 10 ثواني وبعدين تقول ده، فالمشكلة في تحليل اللقطات")
+            return
+        }
+        val avg = diagTotalMs / frames
+        val state = if (continuous) "" else " التعرف المستمر متوقف."
+        say("تم تحليل " + frames + " لقطة، متوسط الزمن " + avg + " ملي ثانية. آخر نتيجة: " +
+            candText(diagLastValue, diagLastConf) + ". أعلى نتيجة من البداية: " +
+            candText(diagBestValue, diagBestConf) + "." + state)
+    }
+
     companion object {
         // حدود الإضاءة للفلاش التلقائي (قيم تقديرية، تحتاج تجربة على الجهاز)
         private const val LUX_ON = 20f
         private const val LUX_OFF = 120f
 
         // إعدادات التعرف المستمر (قيم تقديرية، تحتاج تجربة على الجهاز)
-        private const val FRAME_CONF = 0.55f   // أقل ثقة يتحسب بيها الإطار
-        private const val STILL_CONF = 0.6f    // أقل ثقة لقبول الصورة الملتقطة بالزر
-        private const val VOTE_WINDOW = 5      // نبص على آخر 5 إطارات
-        private const val VOTES_NEEDED = 3     // لازم نفس الفئة تتكرر 3 مرات منهم
+        private const val FRAME_CONF = 0.40f   // أقل ثقة يتحسب بيها الإطار (اتخفّضت للتجربة)
+        private const val STILL_CONF = 0.45f   // أقل ثقة لقبول الصورة الملتقطة بالزر (اتخفّضت للتجربة)
+        private const val VOTE_WINDOW = 4      // نبص على آخر 4 إطارات
+        private const val VOTES_NEEDED = 2     // لازم نفس الفئة تتكرر مرتين منهم
         private const val CLEAR_FRAMES = 4     // عدد الإطارات الفاضية المطلوبة بعد شيل الورقة
         private const val FRAME_GAP_MS = 120L
 
