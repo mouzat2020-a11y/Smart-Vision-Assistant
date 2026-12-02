@@ -13,6 +13,10 @@ android {
         // رقم الإصدار يزيد تلقائيًا مع كل بناء على GitHub، حتى يقبله أندرويد كتحديث
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toIntOrNull() ?: 1
         versionName = "0.1-alpha"
+        // مكتبة التعرف بدون إنترنت: نكتفي بمعالجات الموبايلات (ARM) عشان حجم التطبيق
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
     // مفتاح توقيع ثابت: كل نسخة تُبنى بنفس التوقيع، فتتثبت فوق النسخة السابقة بدون مسح
     // كلمة سر المفتاح لا تُكتب هنا: تُقرأ من سر GitHub باسم SV_KEY_PASSWORD
@@ -49,4 +53,6 @@ dependencies {
     implementation("androidx.media3:media3-session:1.4.1")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // تشغيل نموذج التعرف على العملات على الجهاز نفسه بدون إنترنت (ONNX Runtime)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 }
