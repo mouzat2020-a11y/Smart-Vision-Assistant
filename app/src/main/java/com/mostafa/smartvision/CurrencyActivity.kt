@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
 import android.hardware.Camera
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -22,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import java.util.concurrent.Executors
 
 // ================== إعدادات شاشة العملات (محفوظة على الجهاز) ==================
 object CurrencyPrefs {
@@ -40,6 +42,10 @@ object CurrencyPrefs {
     // الكاميرا الأمامية بدل الخلفية (الافتراضي: الخلفية)
     fun front(ctx: Context): Boolean { return p(ctx).getBoolean("front", false) }
     fun setFront(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean("front", v).apply() }
+
+    // التعرف التلقائي المستمر من غير إنترنت (الافتراضي: شغال)
+    fun continuous(ctx: Context): Boolean { return p(ctx).getBoolean("continuous", true) }
+    fun setContinuous(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean("continuous", v).apply() }
 }
 
 // ================== العداد التراكمي ==================
@@ -126,8 +132,8 @@ object ArabicWords {
 
 // ================== شاشة التعرف على العملات ==================
 // كاميرا داخلية + تعرّف على الورقة + عداد تراكمي بنطق صوتي.
-// ملاحظة: التعرف في هذه النسخة بيتم عن طريق الذكاء الاصطناعي (يحتاج إنترنت).
-// المرحلة الجاية: نستبدله بنموذج على الجهاز نفسه يشتغل من غير إنترنت.
+// التعرف بيتم أولًا بنموذج جوه التطبيق (من غير إنترنت): مستمر من الكاميرا، أو بزر "تعرّف على الورقة".
+// لو النموذج مش متأكد (زي الجنيه المعدني) زر "تعرّف على الورقة" بيسأل الذكاء الاصطناعي (يحتاج إنترنت).
 class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private val ownerTag = "currency" + System.identityHashCode(this)
     private var token = 0
@@ -145,6 +151,24 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private var camId = -1
     private val reqPerm = 51
 
+    // التعرف التلقائي المستمر من غير إنترنت
+    private val detector = CurrencyDetector(this)
+    private val executor = Executors.newSingleThreadExecutor()
+    private var continuous = true
+    private var frameRequested = false
+    private var frameW = 0
+    private var frameH = 0
+    private var frameRotation = 0
+    // الحالات الثلاثة دي بتتعدّل من الخيط الخلفي بس
+    private var rotationLock = -1
+    private var cycleIndex = 0
+    private var missCount = 0
+    // تأكيد الورقة: لازم تتكرر في كذا إطار، وبعد ما تتعدّ لازم تشيلها من قدّام الكاميرا قبل الورقة اللي بعدها
+    private val recent = ArrayList<Int>()
+    private var waitingClear = false
+    private var clearCount = 0
+    private val oneShot = Camera.PreviewCallback { data, _ -> onOneShot(data) }
+
     // الإضاءة (للفلاش التلقائي)
     private var sensorManager: SensorManager? = null
     private var lightSensor: Sensor? = null
@@ -160,6 +184,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var autoBtn: Button
     private lateinit var flashBtn: Button
     private lateinit var lensBtn: Button
+    private lateinit var contBtn: Button
 
     private val lightListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
@@ -174,6 +199,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         Store.init(this)
         Speaker.init(this)
         flashMode = CurrencyPrefs.flash(this)
+        continuous = CurrencyPrefs.continuous(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
 
@@ -227,6 +253,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         autoBtn = addButton("", 16f) { toggleAutoOpen() }
         flashBtn = addButton("", 16f) { cycleFlash() }
         lensBtn = addButton("", 16f) { toggleLens() }
+        contBtn = addButton("", 16f) { toggleContinuous() }
         addButton("رجوع", 16f) { finish() }
 
         setContentView(scroll)
@@ -235,10 +262,17 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         updateAutoButton()
         updateFlashButton()
         updateLensButton()
+        updateContButton()
         updateCamButton()
         refreshTotal()
 
         cameraWanted = CurrencyPrefs.autoOpen(this)
+
+        // تحميل نموذج التعرف (بياخد ثواني في الخلفية)
+        executor.execute {
+            detector.load()
+            runOnUiThread { onModelLoaded() }
+        }
         if (Build.VERSION.SDK_INT >= 23 &&
             checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -293,6 +327,12 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         token++
         Http.cancelOwner(ownerTag)
+        // نقفل النموذج من نفس الخيط الخلفي عشان ما يتقفلش وهو شغال
+        try {
+            executor.execute { detector.close() }
+            executor.shutdown()
+        } catch (e: Exception) {
+        }
         super.onDestroy()
     }
 
@@ -509,6 +549,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         previewing = false
         announcedReady = false
         torchOn = false
+        frameRequested = false
     }
 
     private fun bestSize(list: List<Camera.Size>, vw: Int, vh: Int, maxW: Int): Camera.Size {
@@ -577,8 +618,12 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
                 previewing = false
             }
             val params = cam.parameters
-            val ps = bestSize(params.supportedPreviewSizes, vw, vh, 1920)
+            val ps = bestSize(params.supportedPreviewSizes, vw, vh, 1280)
             params.setPreviewSize(ps.width, ps.height)
+            params.previewFormat = ImageFormat.NV21
+            frameW = ps.width
+            frameH = ps.height
+            frameRotation = pictureRotation()
             val pic = bestPicture(params.supportedPictureSizes, ps)
             params.setPictureSize(pic.width, pic.height)
             params.jpegQuality = 90
@@ -599,8 +644,13 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
             if (!announcedReady) {
                 announcedReady = true
                 val lens = if (CurrencyPrefs.front(this)) "الكاميرا الأمامية جاهزة" else "الكاميرا الخلفية جاهزة"
-                say(lens + ". ضع الورقة أمام الكاميرا ثم اضغط تعرّف على الورقة")
+                if (continuous && detector.ready) {
+                    say(lens + ". وجّه الكاميرا للورقة وهتتعرف عليها تلقائيًا")
+                } else {
+                    say(lens + ". ضع الورقة أمام الكاميرا ثم اضغط تعرّف على الورقة")
+                }
             }
+            requestFrame()
         } catch (e: Exception) {
             releaseCamera()
             cameraWanted = false
@@ -673,7 +723,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         lightRegistered = false
     }
 
-    // ---------------- التصوير والتعرف ----------------
+    // ---------------- التصوير والتعرف (بالزر) ----------------
     private fun scan() {
         val cam = camera
         if (cam == null || !previewing) {
@@ -693,15 +743,21 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private fun takeNow() {
         val cam = camera
         if (cam == null) {
-            busy = false
+            finishScan()
             return
         }
         try {
             cam.takePicture(null, null, Camera.PictureCallback { data, _ -> onJpeg(data) })
         } catch (e: Exception) {
-            busy = false
+            finishScan()
             say("تعذر التصوير، حاول مرة أخرى")
         }
+    }
+
+    // نهاية التصوير بالزر: نرجّع التعرف المستمر
+    private fun finishScan() {
+        busy = false
+        requestFrame()
     }
 
     private fun onJpeg(data: ByteArray?) {
@@ -712,7 +768,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
         }
         if (data == null) {
-            busy = false
+            finishScan()
             say("لم تصل صورة، حاول مرة أخرى")
             return
         }
@@ -720,6 +776,27 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         token++
         val my = token
         Http.thread(ownerTag) {
+            // 1) من غير إنترنت: نجرّب النموذج اللي جوه التطبيق الأول
+            var offline: CurrencyHit? = null
+            if (detector.ready) {
+                try {
+                    offline = detector.detectStill(data)
+                } catch (t: Throwable) {
+                    offline = null
+                }
+            }
+            val off = offline
+            if (off != null && off.conf >= STILL_CONF) {
+                runOnUiThread {
+                    if (my == token) {
+                        busy = false
+                        registerNote(off.value)
+                        requestFrame()
+                    }
+                }
+                return@thread
+            }
+            // 2) النموذج مش متأكد: نسأل الذكاء الاصطناعي (يحتاج إنترنت)
             var b64: String? = null
             try {
                 val f = File(cacheDir, "cur_" + Files.stamp() + ".jpg")
@@ -736,7 +813,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
             if (b64 == null) {
                 runOnUiThread {
                     if (my == token) {
-                        busy = false
+                        finishScan()
                         say("تعذر تجهيز الصورة، حاول مرة أخرى")
                     }
                 }
@@ -748,6 +825,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
                 if (my == token) {
                     busy = false
                     handleAnswer(r)
+                    requestFrame()
                 }
             }
         }
@@ -764,8 +842,17 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
             say("مقدرتش أتعرف على الورقة. قرّبها من الكاميرا وخلّيها واضحة وحاول مرة أخرى")
             return
         }
+        registerNote(v)
+    }
+
+    // تسجيل ورقة اتعرّف عليها: نضيفها للعداد وننطق الفئة والمجموع
+    private fun registerNote(v: Int) {
         CurrencyTally.add(v)
         refreshTotal()
+        // لازم تتشال الورقة من قدّام الكاميرا قبل ما نعدّ ورقة تانية (عشان ما تتعدش مرتين)
+        waitingClear = true
+        clearCount = 0
+        recent.clear()
         say(nameOf(v) + ". المجموع " + ArabicWords.amount(CurrencyTally.total()))
     }
 
@@ -778,10 +865,149 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         return m.groupValues[1].toInt()
     }
 
+    // ---------------- التعرف التلقائي المستمر (من غير إنترنت) ----------------
+    private fun updateContButton() {
+        if (detector.failed) {
+            contBtn.text = "التعرف التلقائي المستمر: غير متاح، النموذج لم يتحمّل"
+        } else if (!detector.ready) {
+            contBtn.text = "التعرف التلقائي المستمر: النموذج بيتحمّل، استنى ثواني"
+        } else if (continuous) {
+            contBtn.text = "التعرف التلقائي المستمر بدون إنترنت: شغال. اضغط للإيقاف"
+        } else {
+            contBtn.text = "التعرف التلقائي المستمر بدون إنترنت: متوقف. اضغط للتشغيل"
+        }
+    }
+
+    private fun toggleContinuous() {
+        if (!detector.ready) {
+            if (detector.failed) say("نموذج التعرف بدون إنترنت غير متاح") else say("النموذج لسه بيتحمّل، استنى ثواني")
+            return
+        }
+        continuous = !continuous
+        CurrencyPrefs.setContinuous(this, continuous)
+        updateContButton()
+        waitingClear = false
+        clearCount = 0
+        recent.clear()
+        contBtn.announceForAccessibility(if (continuous) "التعرف التلقائي شغال" else "التعرف التلقائي متوقف")
+        if (continuous) requestFrame()
+    }
+
+    // لما النموذج يخلّص تحميل
+    private fun onModelLoaded() {
+        if (isFinishing) return
+        updateContButton()
+        if (detector.ready) {
+            if (continuous && previewing) {
+                say("التعرف التلقائي بدون إنترنت جاهز. وجّه الكاميرا للورقة")
+                requestFrame()
+            }
+        } else {
+            say("نموذج التعرف بدون إنترنت غير متاح. زر تعرّف على الورقة هيستخدم الإنترنت")
+        }
+    }
+
+    // نطلب إطار واحد من المعاينة. وبعد ما نحلله بنطلب اللي بعده، وهكذا
+    private fun requestFrame() {
+        val cam = camera ?: return
+        if (frameRequested || !continuous || !detector.ready || !previewing || busy || isFinishing) return
+        frameRequested = true
+        try {
+            cam.setOneShotPreviewCallback(oneShot)
+        } catch (e: Exception) {
+            frameRequested = false
+        }
+    }
+
+    private fun onOneShot(data: ByteArray?) {
+        if (data == null || busy || !continuous || !detector.ready || !previewing || isFinishing) {
+            frameRequested = false
+            return
+        }
+        val w = frameW
+        val h = frameH
+        val base = frameRotation
+        try {
+            executor.execute { analyze(data, w, h, base) }
+        } catch (e: Exception) {
+            frameRequested = false
+        }
+    }
+
+    // بيتنفذ في الخيط الخلفي: يحلل إطار واحد
+    private fun analyze(frame: ByteArray, w: Int, h: Int, base: Int) {
+        var hit: CurrencyHit? = null
+        try {
+            val bmp = detector.nv21ToBitmap(frame, w, h)
+            if (bmp != null) {
+                // الورقة ممكن تكون ماسكها بأي اتجاه: نجرّب الاتجاهات الأربعة بالتناوب، ولما نلاقيها نثبّت على اتجاهها
+                val k: Int
+                if (rotationLock >= 0) {
+                    k = rotationLock
+                } else {
+                    cycleIndex = (cycleIndex + 1) % 4
+                    k = cycleIndex
+                }
+                val found = detector.detect(bmp, (base + k * 90) % 360)
+                bmp.recycle()
+                if (found != null && found.conf >= FRAME_CONF) {
+                    hit = found
+                    rotationLock = k
+                    missCount = 0
+                } else if (rotationLock >= 0) {
+                    missCount++
+                    if (missCount >= 4) {
+                        rotationLock = -1
+                        missCount = 0
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        val value = if (hit != null) hit.value else 0
+        runOnUiThread { handleFrame(value) }
+    }
+
+    // على الخيط الرئيسي: نتيجة إطار (0 = مفيش ورقة)
+    private fun handleFrame(value: Int) {
+        frameRequested = false
+        if (isFinishing || !continuous) return
+        processVotes(value)
+        // نطلب الإطار اللي بعده بعد فاصل صغير عشان الموبايل ما يسخنش
+        status.postDelayed({ requestFrame() }, FRAME_GAP_MS)
+    }
+
+    private fun processVotes(value: Int) {
+        if (value == 0) clearCount++ else clearCount = 0
+        recent.add(value)
+        while (recent.size > VOTE_WINDOW) recent.removeAt(0)
+        if (waitingClear) {
+            if (clearCount >= CLEAR_FRAMES) {
+                waitingClear = false
+                recent.clear()
+            }
+            return
+        }
+        if (value == 0) return
+        var votes = 0
+        for (r in recent) {
+            if (r == value) votes++
+        }
+        if (votes >= VOTES_NEEDED) registerNote(value)
+    }
+
     companion object {
         // حدود الإضاءة للفلاش التلقائي (قيم تقديرية، تحتاج تجربة على الجهاز)
         private const val LUX_ON = 20f
         private const val LUX_OFF = 120f
+
+        // إعدادات التعرف المستمر (قيم تقديرية، تحتاج تجربة على الجهاز)
+        private const val FRAME_CONF = 0.55f   // أقل ثقة يتحسب بيها الإطار
+        private const val STILL_CONF = 0.6f    // أقل ثقة لقبول الصورة الملتقطة بالزر
+        private const val VOTE_WINDOW = 5      // نبص على آخر 5 إطارات
+        private const val VOTES_NEEDED = 3     // لازم نفس الفئة تتكرر 3 مرات منهم
+        private const val CLEAR_FRAMES = 4     // عدد الإطارات الفاضية المطلوبة بعد شيل الورقة
+        private const val FRAME_GAP_MS = 120L
 
         private const val PROMPT =
             "You are a currency reader for a blind user. The photo shows ONE Egyptian pound banknote or coin. " +
