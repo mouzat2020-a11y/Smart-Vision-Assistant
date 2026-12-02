@@ -1,7 +1,8 @@
-published precision: fp32
-published size bytes: 44763124
+published precision: int8
+published size bytes: 11388303
 fp32 size bytes: 44763124
 input: images [1, 3, 640, 640]
 output real shape: [1, 16, 8400]
 class names in order: 5_F, 5_B, 10_F, 10_B, 20_F, 20_B, 50_F, 50_B, 100_F, 100_B, 200_F, 200_B
-fp16 conversion failed, so fp32 is used: [ONNXRuntimeError] : 1 : FAIL : Load model from models/_candidate_fp16.onnx failed:Type Error: Type (tensor(float)) of output arg (/model.10/Resize_output_0) of node (/model.10/Resize_output_cast0) does not match expected type (tensor(float16)).
+requested precision: int8
+int8 candidate: size=11388303, int8 tensors=59, fp16 tensors=3, worst score diff=0.28905, confident cases agreeing=16/16, all finite=True
