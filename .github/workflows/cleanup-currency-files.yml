@@ -1,0 +1,18 @@
+name: Cleanup temporary currency files
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Remove the temporary files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f --ignore-unmatch best.pt.part1 best.pt.part2 best.pt.part3 best.pt.part4 fp16_check.jpg
+          git commit -m "Remove temporary currency conversion files" || echo "Nothing to remove"
+          git push
