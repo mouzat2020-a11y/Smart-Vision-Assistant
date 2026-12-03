@@ -492,7 +492,7 @@ class MainActivity : Activity() {
     private fun showMainMenu() {
         val country = NewsData.NAMES[NewsData.activeCountry(this)] ?: ""
         showMenu("القائمة", "", listOf(
-            mi("الإعدادات: المفاتيح والنغمات والخصوصية وغيرها") { startActivity(Intent(this, SettingsActivity::class.java)) },
+            mi("الإعدادات: العامة والعملات وتحويل النص إلى صوت والأخبار والمتقدمة") { startActivity(Intent(this, SettingsActivity::class.java)) },
             mi("قراءة الأخبار (" + country + "): الأقسام والإعدادات والمساعدة") { showNewsMenu() }
         ))
     }
@@ -508,8 +508,8 @@ class MainActivity : Activity() {
                 startActivity(Intent(this, NewsActivity::class.java).putExtra("section", k))
             })
         }
-        items.add(mi("إعدادات الأخبار") {
-            startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "settings"))
+        items.add(mi("إعدادات الأخبار: الدولة والترجمة ومحرك الصوت وسرعة القراءة") {
+            startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", "news"))
         })
         items.add(mi("مساعدة: شرح قارئ الأخبار") {
             startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
