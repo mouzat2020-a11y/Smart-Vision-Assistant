@@ -61,13 +61,29 @@ class SettingsActivity : Activity() {
             "history" -> historyPage()
             "usage" -> usagePage()
             "data" -> dataPage()
+            "general" -> generalPage()
+            "currency" -> currencyPage()
+            "news" -> newsPage()
+            "advanced" -> advancedPage()
             else -> mainPage()
         }
     }
 
-    // ---------------- الصفحة الرئيسية للإعدادات ----------------
+    // ---------------- الصفحة الرئيسية للإعدادات: خمسة أقسام ----------------
     private fun mainPage() {
         val p = Page(this, "الإعدادات")
+        p.text("اختار القسم اللي تحب تضبطه. كل اختيار بيتطبق فورًا، وبيتحفظ تلقائيًا.", 16f)
+        p.button("الإعدادات العامة: مفاتيح الذكاء الاصطناعي، النغمات، تعليمات الوصف، الخصوصية، المساعدة") { open("general") }
+        p.button("إعدادات التعرف على العملات: الكاميرا والفلاش والتعرف المستمر") { open("currency") }
+        p.button("إعدادات تحويل النص إلى صوت: المحرك والصوت واللهجة والسرعة والمؤثرات") { open("tts") }
+        p.button("إعدادات قراءة الأخبار: الدولة والترجمة ومحرك الصوت وسرعة القراءة") { open("news") }
+        p.button("الإعدادات المتقدمة: النماذج والملفات والتشخيص") { open("advanced") }
+        p.bottomButton("رجوع") { finish() }
+    }
+
+    // ---------------- الإعدادات العامة ----------------
+    private fun generalPage() {
+        val p = Page(this, "الإعدادات العامة")
         p.section("مزودو الذكاء الاصطناعي")
         p.text("المزود الأساسي الحالي: " + Store.pname(Store.provider()), 16f)
         for (pr in Store.PROVIDERS) {
@@ -81,12 +97,156 @@ class SettingsActivity : Activity() {
             if (v) Chime.preview()
         }
         p.button("تعليمات وصف الصور") { open("describe") }
-        p.button("القراءة الصوتية") { open("reading") }
-        p.button("تحويل النص إلى صوت: الصوت والانفعال واللهجة") { open("tts") }
+        p.button("القراءة الصوتية: محرك القراءة وسرعتها") { open("reading") }
         p.button("الخصوصية وإدارة البيانات") { open("privacy") }
         p.button("المساعدة وحول التطبيق") { open("help") }
         p.bottomButton("رجوع") { finish() }
     }
+
+    // ---------------- إعدادات التعرف على العملات ----------------
+    private fun currencyFlashLabel(v: Int): String {
+        return when (v) {
+            1 -> "مضيء دائمًا"
+            2 -> "تلقائي حسب الإضاءة"
+            else -> "مطفأ"
+        }
+    }
+
+    private fun hasFrontCamera(): Boolean {
+        try {
+            val n = android.hardware.Camera.getNumberOfCameras()
+            for (k in 0 until n) {
+                val info = android.hardware.Camera.CameraInfo()
+                android.hardware.Camera.getCameraInfo(k, info)
+                if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) return true
+            }
+        } catch (e: Exception) {
+        }
+        return false
+    }
+
+    private fun currencyPage() {
+        val p = Page(this, "إعدادات التعرف على العملات")
+        p.section("الكاميرا")
+        p.check("فتح الكاميرا تلقائيًا عند دخول شاشة العملات. لو أوقفته تفتح الكاميرا بزر تشغيل الكاميرا", CurrencyPrefs.autoOpen(this)) { v ->
+            CurrencyPrefs.setAutoOpen(this, v)
+            Ui.toast(this, if (v) "الكاميرا ستفتح تلقائيًا عند دخول الشاشة" else "الكاميرا ستفتح يدويًا عند الطلب")
+        }
+        p.button("الفلاش: " + currencyFlashLabel(CurrencyPrefs.flash(this)) + ". اضغط للاختيار") { chooseCurrencyFlash() }
+        p.check("استخدام الكاميرا الأمامية بدل الخلفية", CurrencyPrefs.front(this)) { v ->
+            if (v && !hasFrontCamera()) {
+                Ui.toast(this, "لا توجد كاميرا أمامية في هذا الجهاز")
+                build()
+            } else {
+                CurrencyPrefs.setFront(this, v)
+                Ui.toast(this, if (v) "الكاميرا الأمامية" else "الكاميرا الخلفية")
+            }
+        }
+        p.section("التعرف التلقائي")
+        val ready = CurrencyModelStore.isReady(this)
+        p.text(if (ready) "نموذج التعرف بدون إنترنت: متنزّل على الجهاز" else "نموذج التعرف بدون إنترنت: لسه مش متنزّل. نزّله من الإعدادات المتقدمة، ولحد ما تنزّله زر تعرّف على الورقة بيستخدم الإنترنت", 16f)
+        p.check("التعرف التلقائي المستمر بدون إنترنت", CurrencyPrefs.continuous(this)) { v ->
+            if (v && !CurrencyModelStore.isReady(this)) {
+                Ui.toast(this, "نموذج التعرف لسه مش متنزّل. نزّله من الإعدادات المتقدمة")
+                build()
+            } else {
+                CurrencyPrefs.setContinuous(this, v)
+                Ui.toast(this, if (v) "التعرف التلقائي شغال" else "التعرف التلقائي متوقف")
+            }
+        }
+        p.bottomButton("رجوع") { finish() }
+    }
+
+    private fun chooseCurrencyFlash() {
+        val cur = CurrencyPrefs.flash(this)
+        val labels = ArrayList<String>()
+        for (k in 0..2) labels.add(currencyFlashLabel(k) + (if (k == cur) " (الحالي)" else ""))
+        Ui.choose(this, "الفلاش", labels) { i ->
+            CurrencyPrefs.setFlash(this, i)
+            Ui.toast(this, "الفلاش: " + currencyFlashLabel(i))
+            build()
+        }
+    }
+
+    // ---------------- إعدادات قراءة الأخبار ----------------
+    private val newsRates = floatArrayOf(0.7f, 0.85f, 1.0f, 1.15f, 1.3f, 1.5f, 1.7f, 2.0f, 2.5f)
+    private val newsRateNames = listOf(
+        "بطيء جدًا (0.7)", "بطيء (0.85)", "عادي (1.0)", "أسرع شوية (1.15)", "أسرع (1.3)",
+        "سريع (1.5)", "سريع جدًا (1.7)", "سريع قوي (2.0)", "أقصى سرعة (2.5)"
+    )
+
+    private fun newsPage() {
+        val p = Page(this, "إعدادات قراءة الأخبار")
+        val cc = NewsData.activeCountry(this)
+        val cname = NewsData.NAMES[cc] ?: ""
+        val how = if (NewsData.isAuto(this)) "تلقائي (" + cname + ")" else cname + " (اخترتها بنفسك)"
+        p.section("الدولة والمصادر")
+        p.button("الدولة للأخبار المحلية: " + how) { chooseNewsCountry() }
+        p.section("الترجمة")
+        p.check("ترجمة المصادر الأجنبية للعربية", NewsData.translateOn(this)) { v -> NewsData.setTranslate(this, v) }
+        p.section("الصوت والقراءة")
+        p.button("محرك الصوت") { chooseEngine() }
+        var rn = newsRateNames[2]
+        for (k in newsRates.indices) if (newsRates[k] == Store.rate()) rn = newsRateNames[k]
+        p.button("سرعة القراءة: " + rn + ". اضغط للتغيير") { chooseNewsRate() }
+        p.button("اختبار الصوت") {
+            Speaker.stop()
+            Speaker.speak("هذا اختبار لقراءة الأخبار بالصوت والسرعة المختارين")
+        }
+        p.section("المساعدة")
+        p.button("مساعدة: شرح قارئ الأخبار") {
+            startActivity(Intent(this, NewsActivity::class.java).putExtra("screen", "help"))
+        }
+        p.bottomButton("رجوع") { finish() }
+    }
+
+    private fun chooseNewsCountry() {
+        val labels = ArrayList<String>()
+        labels.add("تلقائي (حسب الهاتف)")
+        for (c in NewsData.ORDER) labels.add(NewsData.NAMES[c] ?: c)
+        Ui.choose(this, "اختيار الدولة", labels) { i ->
+            if (i == 0) NewsData.setAuto(this) else NewsData.setManual(this, NewsData.ORDER[i - 1])
+            build()
+        }
+    }
+
+    private fun chooseNewsRate() {
+        Ui.choose(this, "سرعة القراءة", newsRateNames) { i ->
+            Speaker.setRate(newsRates[i])
+            build()
+            Speaker.speak("هذه تجربة للسرعة الجديدة")
+        }
+    }
+
+    // ---------------- الإعدادات المتقدمة ----------------
+    private fun advancedPage() {
+        val p = Page(this, "الإعدادات المتقدمة")
+        p.section("النماذج")
+        p.button("إعدادات تحويل النص إلى صوت المتقدمة: المحرك وعدد الأصوات والنماذج والملفات") { open("ttsadv") }
+        p.button("إعادة تجربة نماذج Gemini اللي حصتها خلصت") {
+            Store.saveBad(HashMap<String, Long>())
+            Ui.toast(this, "تم مسح قائمة النماذج المتوقفة، هتتجرب كلها من جديد")
+        }
+        val ready = CurrencyModelStore.isReady(this)
+        p.text(if (ready) "نموذج التعرف على العملات بدون إنترنت: متنزّل على الجهاز" else "نموذج التعرف على العملات بدون إنترنت: لسه مش متنزّل", 16f)
+        p.button(if (ready) "تحديث نموذج التعرف على العملات (إعادة تنزيل)" else "تنزيل نموذج التعرف على العملات (مرة واحدة)") {
+            val i = Intent(this, CurrencyActivity::class.java)
+            i.putExtra("download", true)
+            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(i)
+        }
+        p.section("الملفات والبيانات")
+        p.button("مسح البيانات وإدارة الملفات") { open("data") }
+        p.button("عدد طلبات الشبكة (محلي على جهازك)") { open("usage") }
+        p.section("التشخيص")
+        p.button("عرض آخر خطأ في تحميل الخبر") {
+            val e = NewsArticle.lastError
+            Ui.message(this, "آخر خطأ في تحميل الخبر", if (e.isEmpty()) "مفيش أخطاء" else e)
+        }
+        p.text("تقرير حالة التعرف على العملات موجود في شاشة العملات، زر حالة التعرف، لأنه بيعتمد على الكاميرا وهي شغالة.", 16f)
+        p.bottomButton("رجوع") { finish() }
+    }
+
 
     // ---------------- صفحة مزود واحد ----------------
     private fun providerPage(pr: String) {
@@ -499,23 +659,11 @@ class SettingsActivity : Activity() {
         p.button("مؤثر البيئة الأول: " + Fx.ambLabel(Store.fxAmb1())) { chooseFx("amb1") }
         p.button("مؤثر البيئة الثاني: " + Fx.ambLabel(Store.fxAmb2())) { chooseFx("amb2") }
         p.button("كل إعدادات الموسيقى والمؤثرات (المستويات، المقدمة، الخاتمة، العينات، المزج)") { open("fx") }
-        p.section("المفاتيح والملفات")
+        p.section("المفاتيح والإعدادات المتقدمة")
         val g = if (Store.hasKey("gemini")) "موجود" else "مش موجود"
         val q = if (Store.hasKey("groq")) "موجود" else "مش موجود"
-        p.button("المفاتيح: Gemini " + g + "، Groq " + q) { open("main") }
-        p.button("إعادة تجربة نماذج Gemini اللي حصتها خلصت") {
-            Store.saveBad(HashMap<String, Long>())
-            Ui.toast(this, "تم مسح قائمة النماذج المتوقفة، هتتجرب كلها من جديد")
-        }
-        p.button("فتح الملف بتطبيق تاني") { openFileElsewhere() }
-        p.button("نسخ مسار الملف") {
-            val path = Session.lastAudioPath
-            if (path.isEmpty()) Ui.toast(this, "مفيش ملف صوتي لسه") else Ui.copy(this, path)
-        }
-        p.button("نسخ الترجمة") {
-            if (Session.lastTranslation.isEmpty()) Ui.toast(this, "مفيش ترجمة لسه") else Ui.copy(this, Session.lastTranslation)
-        }
-        p.button("حذف الملف المؤقت") { deleteTemp() }
+        p.button("المفاتيح: Gemini " + g + "، Groq " + q) { open("general") }
+        p.button("إعدادات متقدمة لتحويل النص إلى صوت: إعادة تجربة النماذج، فتح الملف، نسخ المسار، نسخ الترجمة، حذف الملف المؤقت") { open("ttsadv") }
         p.bottomButton("رجوع") { finish() }
     }
 
@@ -958,7 +1106,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun helpText(): String {
-        return "أولًا: المفاتيح. من الإعدادات افتح إعدادات Gemini أو Groq، والصق المفتاح، واضغط حفظ المفتاح. Gemini من aistudio.google.com/apikey، وGroq من console.groq.com/keys. المفاتيح تُحفظ مشفّرة على جهازك.\n\n" +
+        return "أولًا: المفاتيح. من الإعدادات افتح الإعدادات العامة ثم إعدادات Gemini أو Groq، والصق المفتاح، واضغط حفظ المفتاح. Gemini من aistudio.google.com/apikey، وGroq من console.groq.com/keys. المفاتيح تُحفظ مشفّرة على جهازك.\n\n" +
             "ثانيًا: لا يوجد زر حفظ للإعدادات. كل اختيار يُطبَّق فورًا، وما تكتبه في الحقول يُحفظ تلقائيًا عند الخروج من الصفحة.\n\n" +
             "ثالثًا: التبويبات في أسفل الشاشة الرئيسية: الصور، المساعدات والكتابة، الصوت.\n\n" +
             "رابعًا: الصور. اختر المهمة ثم الكاميرا أو المعرض. ويمكنك مشاركة صورة أو لقطة شاشة من أي تطبيق إلى هذا التطبيق، فيسألك ماذا تريد منها.\n\n" +
