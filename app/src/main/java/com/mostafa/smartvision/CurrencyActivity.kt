@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.Camera
@@ -207,10 +208,6 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
     private lateinit var totalText: TextView
     private lateinit var camBtn: Button
-    private lateinit var autoBtn: Button
-    private lateinit var flashBtn: Button
-    private lateinit var lensBtn: Button
-    private lateinit var contBtn: Button
     private lateinit var dlBtn: Button
 
     private val lightListener = object : SensorEventListener {
@@ -280,7 +277,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         content.addView(diagView, LinearLayout.LayoutParams(-1, -2))
 
         val sec = TextView(this)
-        sec.text = "إعدادات الكاميرا"
+        sec.text = "الكاميرا والإعدادات"
         sec.textSize = 20f
         sec.gravity = android.view.Gravity.CENTER
         sec.setPadding(pad, pad * 2, pad, pad)
@@ -288,20 +285,12 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         content.addView(sec, LinearLayout.LayoutParams(-1, -2))
 
         camBtn = addButton("تشغيل الكاميرا", 16f) { toggleCamera() }
-        autoBtn = addButton("", 16f) { toggleAutoOpen() }
-        flashBtn = addButton("", 16f) { cycleFlash() }
-        lensBtn = addButton("", 16f) { toggleLens() }
-        contBtn = addButton("", 16f) { toggleContinuous() }
-        addButton("تحديث نموذج التعرف (إعادة تنزيل)", 16f) { startDownload() }
+        addButton("إعدادات التعرف على العملات: فتح الكاميرا والفلاش والكاميرا الأمامية والتعرف المستمر", 16f) { openCurrencySettings() }
         addButton("رجوع", 16f) { finish() }
 
         setContentView(scroll)
         surface.holder.addCallback(this)
 
-        updateAutoButton()
-        updateFlashButton()
-        updateLensButton()
-        updateContButton()
         updateCamButton()
         refreshTotal()
 
@@ -312,6 +301,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
             detector.load()
             runOnUiThread { onModelLoaded() }
         }
+        handleDownloadRequest()
         if (Build.VERSION.SDK_INT >= 23 &&
             checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -355,7 +345,37 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        // الإعدادات بقت في شاشة الإعدادات الموحدة: نقرأ القيم المحفوظة من جديد بعد الرجوع منها
+        flashMode = CurrencyPrefs.flash(this)
+        val cont = CurrencyPrefs.continuous(this)
+        if (cont != continuous) {
+            continuous = cont
+            waitingClear = false
+            clearCount = 0
+            recent.clear()
+        }
         if (cameraWanted && permOk && surfaceReady) openCamera()
+    }
+
+    // لو اتفتحت الشاشة تاني من الإعدادات المتقدمة بطلب إعادة تنزيل النموذج
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDownloadRequest()
+    }
+
+    private fun handleDownloadRequest() {
+        if (intent.getBooleanExtra("download", false)) {
+            intent.removeExtra("download")
+            startDownload()
+        }
+    }
+
+    // فتح قسم العملات في شاشة الإعدادات الموحدة
+    private fun openCurrencySettings() {
+        val i = Intent(this, SettingsActivity::class.java)
+        i.putExtra("page", "currency")
+        startActivity(i)
     }
 
     override fun onPause() {
@@ -467,33 +487,9 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         camBtn.text = if (cameraWanted) "إيقاف الكاميرا" else "تشغيل الكاميرا"
     }
 
-    private fun updateAutoButton() {
-        val on = CurrencyPrefs.autoOpen(this)
-        autoBtn.text = if (on) "فتح الكاميرا عند دخول الشاشة: تلقائي. اضغط للتغيير إلى يدوي"
-        else "فتح الكاميرا عند دخول الشاشة: يدوي. اضغط للتغيير إلى تلقائي"
-    }
 
-    private fun updateFlashButton() {
-        val label = when (flashMode) {
-            1 -> "الفلاش: مضيء دائمًا"
-            2 -> "الفلاش: تلقائي حسب الإضاءة"
-            else -> "الفلاش: مطفأ"
-        }
-        flashBtn.text = label + ". اضغط للتغيير"
-    }
 
-    private fun updateLensButton() {
-        val front = CurrencyPrefs.front(this)
-        lensBtn.text = if (front) "الكاميرا: أمامية. اضغط للتبديل إلى الخلفية"
-        else "الكاميرا: خلفية. اضغط للتبديل إلى الأمامية"
-    }
 
-    private fun toggleAutoOpen() {
-        val on = !CurrencyPrefs.autoOpen(this)
-        CurrencyPrefs.setAutoOpen(this, on)
-        updateAutoButton()
-        autoBtn.announceForAccessibility(if (on) "الكاميرا ستفتح تلقائيًا عند دخول الشاشة" else "الكاميرا ستفتح يدويًا عند الطلب")
-    }
 
     private fun toggleCamera() {
         if (cameraWanted) {
@@ -516,35 +512,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         if (surfaceReady) openCamera()
     }
 
-    private fun cycleFlash() {
-        flashMode = (flashMode + 1) % 3
-        CurrencyPrefs.setFlash(this, flashMode)
-        updateFlashButton()
-        var label = when (flashMode) {
-            1 -> "الفلاش: مضيء دائمًا"
-            2 -> "الفلاش: تلقائي حسب الإضاءة"
-            else -> "الفلاش: مطفأ"
-        }
-        if (camera != null && !hasFlash) label = label + ". لكن الكاميرا الحالية بدون فلاش"
-        flashBtn.announceForAccessibility(label)
-        applyFlash()
-        updateLightListener()
-    }
 
-    private fun toggleLens() {
-        val wantFront = !CurrencyPrefs.front(this)
-        if (wantFront && findCam(true) < 0) {
-            say("لا توجد كاميرا أمامية في هذا الجهاز")
-            return
-        }
-        CurrencyPrefs.setFront(this, wantFront)
-        updateLensButton()
-        lensBtn.announceForAccessibility(if (wantFront) "الكاميرا الأمامية" else "الكاميرا الخلفية")
-        if (camera != null) {
-            releaseCamera()
-            if (cameraWanted && permOk && surfaceReady) openCamera()
-        }
-    }
 
     // ---------------- الكاميرا ----------------
     private fun findCam(front: Boolean): Int {
@@ -566,8 +534,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
             if (id < 0 && front) {
                 // مفيش أمامية: نرجع للخلفية
                 CurrencyPrefs.setFront(this, false)
-                updateLensButton()
-                id = findCam(false)
+                        id = findCam(false)
             }
             if (id < 0 && Camera.getNumberOfCameras() > 0) id = 0
             camId = id
@@ -920,45 +887,11 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     }
 
     // ---------------- التعرف التلقائي المستمر (من غير إنترنت) ----------------
-    private fun updateContButton() {
-        if (detector.missing) {
-            contBtn.text = "التعرف التلقائي المستمر: محتاج تنزيل النموذج الأول"
-        } else if (detector.failed) {
-            contBtn.text = "التعرف التلقائي المستمر: غير متاح، النموذج لم يتحمّل"
-        } else if (!detector.ready) {
-            contBtn.text = "التعرف التلقائي المستمر: النموذج بيتحمّل، استنى ثواني"
-        } else if (continuous) {
-            contBtn.text = "التعرف التلقائي المستمر بدون إنترنت: شغال. اضغط للإيقاف"
-        } else {
-            contBtn.text = "التعرف التلقائي المستمر بدون إنترنت: متوقف. اضغط للتشغيل"
-        }
-    }
 
-    private fun toggleContinuous() {
-        if (!detector.ready) {
-            if (detector.missing) {
-                say("نموذج التعرف لسه مش متنزّل. اضغط تنزيل نموذج التعرف")
-            } else if (detector.failed) {
-                say("نموذج التعرف بدون إنترنت غير متاح")
-            } else {
-                say("النموذج لسه بيتحمّل، استنى ثواني")
-            }
-            return
-        }
-        continuous = !continuous
-        CurrencyPrefs.setContinuous(this, continuous)
-        updateContButton()
-        waitingClear = false
-        clearCount = 0
-        recent.clear()
-        contBtn.announceForAccessibility(if (continuous) "التعرف التلقائي شغال" else "التعرف التلقائي متوقف")
-        if (continuous) requestFrame()
-    }
 
     // لما النموذج يخلّص تحميل (أو يتبيّن إنه مش متنزّل)
     private fun onModelLoaded() {
         if (isFinishing) return
-        updateContButton()
         updateDownloadButton()
         if (detector.ready) {
             if (continuous && previewing) {
