@@ -37,7 +37,7 @@ class TtsActivity : Activity() {
         p.button("مشاركة الملف") { shareAudio() }
         p.button("إعدادات الصوت والقراءة (الصوت، الانفعال، اللهجة، السرعة، تجربة الصوت، المحرك)") { openSettings("ttsvoice") }
         p.button("إعدادات الترجمة") { openSettings("tttrans") }
-        p.button("المفاتيح") { openSettings("main") }
+        p.button("المفاتيح") { openSettings("general") }
         p.button("إعدادات متقدمة") { openSettings("ttsadv") }
         p.button("لصق من الحافظة") { input.setText(Ui.pasteText(this)) }
         p.button("مسح النص") { input.setText("") }
