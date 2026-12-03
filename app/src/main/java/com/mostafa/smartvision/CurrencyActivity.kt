@@ -3,6 +3,8 @@ package com.mostafa.smartvision
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
@@ -155,6 +157,12 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private val detector = CurrencyDetector(this)
     private val executor = Executors.newSingleThreadExecutor()
     private var continuous = true
+    // توفير البطارية: آخر نشاط، وآخر مرة شفنا فيها ورقة، وعدد مرات الإيقاف التلقائي
+    private var lastActivityAt = System.currentTimeMillis()
+    private var lastSeenAt = 0L
+    private var idleCheckScheduled = false
+    private var autoStops = 0
+    private lateinit var diagView: TextView
     @Volatile
     private var downloading = false
     @Volatile
@@ -264,6 +272,12 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         addButton("حذف آخر ورقة", 16f) { undoLast() }
         addButton("تصفير العداد", 16f) { askReset() }
         addButton("حالة التعرف", 16f) { speakDiag() }
+        diagView = TextView(this)
+        diagView.textSize = 15f
+        diagView.setTextIsSelectable(true)
+        diagView.visibility = View.GONE
+        diagView.setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
+        content.addView(diagView, LinearLayout.LayoutParams(-1, -2))
 
         val sec = TextView(this)
         sec.text = "إعدادات الكاميرا"
@@ -380,8 +394,14 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     // ---------------- رسائل ----------------
     // نكتب الرسالة على الشاشة وننطقها بصوت التطبيق
     private fun say(msg: String) {
+        touch()
         status.text = msg
         Speaker.speak(msg)
+    }
+
+    // تسجيل إن في نشاط (عشان الإيقاف التلقائي للكاميرا ما يحصلش والمستخدم شغال)
+    private fun touch() {
+        lastActivityAt = System.currentTimeMillis()
     }
 
     private fun refreshTotal() {
@@ -676,6 +696,9 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
                     say(lens + ". ضع الورقة أمام الكاميرا ثم اضغط تعرّف على الورقة")
                 }
             }
+            lastSeenAt = System.currentTimeMillis()
+            touch()
+            scheduleIdleCheck()
             requestFrame()
         } catch (e: Exception) {
             releaseCamera()
@@ -1090,9 +1113,40 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     private fun handleFrame(value: Int) {
         frameRequested = false
         if (isFinishing || !continuous) return
+        val now = System.currentTimeMillis()
+        if (value != 0) {
+            lastSeenAt = now
+            touch()
+        }
         processVotes(value)
-        // نطلب الإطار اللي بعده بعد فاصل صغير عشان الموبايل ما يسخنش
-        status.postDelayed({ requestFrame() }, FRAME_GAP_MS)
+        // لو مفيش ورقة بقالنا فترة نهدّي سرعة التحليل عشان البطارية، وبنرجع للسرعة العادية أول ما نشوف ورقة
+        val gap = if (now - lastSeenAt > IDLE_AFTER_MS) IDLE_GAP_MS else FRAME_GAP_MS
+        status.postDelayed({ requestFrame() }, gap)
+    }
+
+    // ---------------- إيقاف الكاميرا تلقائيًا لو مفيش نشاط (توفير بطارية) ----------------
+    private fun scheduleIdleCheck() {
+        if (idleCheckScheduled) return
+        idleCheckScheduled = true
+        status.postDelayed({ idleCheck() }, IDLE_CHECK_MS)
+    }
+
+    private fun idleCheck() {
+        idleCheckScheduled = false
+        if (isFinishing || camera == null) return
+        if (busy || downloading) {
+            scheduleIdleCheck()
+            return
+        }
+        if (System.currentTimeMillis() - lastActivityAt >= AUTO_STOP_MS) {
+            autoStops++
+            cameraWanted = false
+            releaseCamera()
+            updateCamButton()
+            say("الكاميرا اتقفلت لتوفير البطارية. اضغط تشغيل الكاميرا لما تحتاجها")
+            return
+        }
+        scheduleIdleCheck()
     }
 
     private fun processVotes(value: Int) {
@@ -1120,21 +1174,65 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         return nameOf(v) + " بثقة " + (conf * 100).toInt() + " بالمئة"
     }
 
+    private fun flashLabel(): String {
+        return when (flashMode) {
+            1 -> "مضيء دائمًا"
+            2 -> "تلقائي"
+            else -> "مطفأ"
+        }
+    }
+
+    // تقرير كامل بيتنسخ للحافظة عشان تلصقه في المحادثة
+    private fun buildReport(): String {
+        val sb = StringBuilder()
+        sb.append("تقرير التعرف على العملات\n")
+        val modelState = if (detector.ready) "جاهز" else if (detector.missing) "غير متنزّل" else if (detector.failed) "لم يعمل" else "بيتحمّل"
+        sb.append("النموذج: ").append(modelState).append("\n")
+        try {
+            val f = File(CurrencyModelStore.dir(this), CurrencyModelStore.MODEL)
+            sb.append("حجم ملف النموذج: ").append(f.length()).append(" بايت\n")
+        } catch (e: Exception) {
+        }
+        val frames = diagFrames
+        sb.append("لقطات اتحللت: ").append(frames).append("\n")
+        if (frames > 0) sb.append("متوسط زمن اللقطة: ").append(diagTotalMs / frames).append(" ملي ثانية\n")
+        sb.append("آخر نتيجة: ").append(candText(diagLastValue, diagLastConf)).append("\n")
+        sb.append("أعلى نتيجة: ").append(candText(diagBestValue, diagBestConf)).append("\n")
+        sb.append("التعرف المستمر: ").append(if (continuous) "شغال" else "متوقف").append("\n")
+        sb.append("الفلاش: ").append(flashLabel()).append("\n")
+        sb.append("الكاميرا: ").append(if (CurrencyPrefs.front(this)) "أمامية" else "خلفية").append("\n")
+        sb.append("الأوراق المعدودة: ")
+        if (CurrencyTally.items.isEmpty()) sb.append("لا شيء") else sb.append(CurrencyTally.items.joinToString("، "))
+        sb.append("\nالمجموع: ").append(CurrencyTally.total()).append(" جنيه\n")
+        sb.append("مرات إيقاف الكاميرا التلقائي: ").append(autoStops).append("\n")
+        sb.append("حدود: ثقة الإطار ").append(FRAME_CONF).append("، ثقة الصورة ").append(STILL_CONF).append("\n")
+        return sb.toString()
+    }
+
+    private fun copyToClipboard(text: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("تقرير التعرف", text))
+        } catch (e: Exception) {
+        }
+    }
+
     private fun speakDiag() {
+        val report = buildReport()
+        copyToClipboard(report)
+        diagView.text = report
+        diagView.visibility = View.VISIBLE
+        // الكلام مختصر، والتقرير الكامل اتنسخ للحافظة وظاهر تحت زر حالة التعرف
         if (!detector.ready) {
-            say("نموذج التعرف مش جاهز لسه")
+            say("نموذج التعرف مش جاهز. تم نسخ التقرير. الصقه في المحادثة")
             return
         }
         val frames = diagFrames
         if (frames == 0) {
-            say("لسه ولا لقطة اتحللت. لو الكاميرا شغالة بقالها أكتر من 10 ثواني وبعدين تقول ده، فالمشكلة في تحليل اللقطات")
+            say("لسه ولا لقطة اتحللت. تم نسخ التقرير. الصقه في المحادثة")
             return
         }
-        val avg = diagTotalMs / frames
-        val state = if (continuous) "" else " التعرف المستمر متوقف."
-        say("تم تحليل " + frames + " لقطة، متوسط الزمن " + avg + " ملي ثانية. آخر نتيجة: " +
-            candText(diagLastValue, diagLastConf) + ". أعلى نتيجة من البداية: " +
-            candText(diagBestValue, diagBestConf) + "." + state)
+        say("تم تحليل " + frames + " لقطة. آخر نتيجة: " + candText(diagLastValue, diagLastConf) + ". تم نسخ التقرير الكامل. الصقه في المحادثة")
     }
 
     companion object {
@@ -1149,6 +1247,11 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
         private const val VOTES_NEEDED = 2     // لازم نفس الفئة تتكرر مرتين منهم
         private const val CLEAR_FRAMES = 4     // عدد الإطارات الفاضية المطلوبة بعد شيل الورقة
         private const val FRAME_GAP_MS = 120L
+        // توفير البطارية (قيم تقديرية، تحتاج تجربة)
+        private const val IDLE_GAP_MS = 300L        // الفاصل بين اللقطات لما مفيش ورقة
+        private const val IDLE_AFTER_MS = 10000L    // بعد 10 ثواني من غير ورقة نهدّي التحليل
+        private const val AUTO_STOP_MS = 120000L    // بعد دقيقتين من غير نشاط نقفل الكاميرا
+        private const val IDLE_CHECK_MS = 15000L    // كل قد إيه نفحص الخمول
 
         private const val PROMPT =
             "You are a currency reader for a blind user. The photo shows ONE Egyptian pound banknote or coin. " +
