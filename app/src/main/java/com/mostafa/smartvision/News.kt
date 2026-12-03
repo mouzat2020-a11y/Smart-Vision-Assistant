@@ -268,6 +268,8 @@ class NewsActivity : Activity() {
     private var direct = false
     // 0 الرئيسية، 1 التصنيفات، 2 العناوين، 3 تفاصيل الخبر، 4 الإعدادات، 5 المساعدة
     private var screen = 0
+    // لو فتحنا الإعدادات الموحدة: بعد الرجوع نقرأ الدولة من جديد
+    private var settingsOpened = false
     private var cc = "EG"
     private var secs: List<NewsSec> = emptyList()
     private var si = 0
@@ -289,8 +291,8 @@ class NewsActivity : Activity() {
         val sc = intent.getStringExtra("screen") ?: ""
         val ex = intent.getIntExtra("section", -1)
         if (sc == "settings") {
-            direct = true
             showSettings()
+            finish()
         } else if (sc == "help") {
             direct = true
             showHelp()
@@ -299,6 +301,17 @@ class NewsActivity : Activity() {
             openSection(ex)
         } else {
             showMain()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (settingsOpened) {
+            settingsOpened = false
+            val old = cc
+            applyCountry()
+            // لو الدولة اتغيرت نرجع للرئيسية عشان الأقسام تتحدّث
+            if (cc != old) showMain()
         }
     }
 
@@ -617,67 +630,14 @@ class NewsActivity : Activity() {
 
     // ---------- الإعدادات ----------
     private fun showSettings() {
-        screen = 4
-        stopPrefetch()
-        cancelWork()
+        // إعدادات الأخبار بقت في شاشة الإعدادات الموحدة (قسم إعدادات قراءة الأخبار)
         Speaker.stop()
-        val p = Page(this, "إعدادات قارئ الأخبار")
-        val how = if (NewsData.isAuto(this)) "تلقائي (" + countryName() + ")" else countryName() + " (اخترتها بنفسك)"
-        p.button("الدولة للأخبار المحلية: " + how) { chooseCountry() }
-        p.button("ترجمة المصادر الأجنبية: " + (if (NewsData.translateOn(this)) "تشغيل" else "إيقاف")) {
-            NewsData.setTranslate(this, !NewsData.translateOn(this))
-            showSettings()
-        }
-        p.button("محرك الصوت") { chooseEngine() }
-        var rn = rateNames[2]
-        for (k in rates.indices) if (rates[k] == Store.rate()) rn = rateNames[k]
-        p.button("سرعة القراءة: " + rn) { chooseRate() }
-        p.button("اختبار الصوت") {
-            Speaker.stop()
-            Speaker.speak("هذا اختبار لقراءة الأخبار بالصوت والسرعة المختارين")
-        }
-        p.button("عرض آخر خطأ في تحميل الخبر") {
-            val e = NewsArticle.lastError
-            Ui.message(this, "آخر خطأ في تحميل الخبر", if (e.isEmpty()) "مفيش أخطاء" else e)
-        }
-        p.button("مساعدة: شرح قارئ الأخبار") { showHelp() }
-        p.bottomButton("رجوع") { backToTop() }
+        settingsOpened = true
+        startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", "news"))
     }
 
-    private fun chooseCountry() {
-        val labels = ArrayList<String>()
-        labels.add("تلقائي (حسب الهاتف)")
-        for (c in NewsData.ORDER) labels.add(NewsData.NAMES[c] ?: c)
-        Ui.choose(this, "اختيار الدولة", labels) { i ->
-            if (i == 0) NewsData.setAuto(this) else NewsData.setManual(this, NewsData.ORDER[i - 1])
-            applyCountry()
-            showSettings()
-        }
-    }
 
-    private fun chooseEngine() {
-        val engines = Speaker.engines()
-        val labels = ArrayList<String>()
-        labels.add("محرك النظام الافتراضي")
-        for (e in engines) labels.add(e.label.toString())
-        Ui.choose(this, "اختيار محرك الصوت", labels) { i ->
-            if (i == 0) {
-                Speaker.setEngine("")
-                Ui.toast(this, "تم اختيار المحرك الافتراضي")
-            } else {
-                Speaker.setEngine(engines[i - 1].name)
-                Ui.toast(this, "تم اختيار " + engines[i - 1].label.toString())
-            }
-        }
-    }
 
-    private fun chooseRate() {
-        Ui.choose(this, "سرعة القراءة", rateNames) { i ->
-            Speaker.setRate(rates[i])
-            showSettings()
-            Speaker.speak("هذه تجربة للسرعة الجديدة")
-        }
-    }
 
     // ---------- المساعدة ----------
     private fun showHelp() {
