@@ -2,13 +2,20 @@ package com.mostafa.smartvision
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -18,9 +25,57 @@ import android.widget.TextView
 import android.widget.Toast
 
 // صفحة بسيطة: عنوان + محتوى قابل للتمرير + أزرار ثابتة بالأسفل (اختياري)
+// ذاكرة مواضع الصفحات: موضع التمرير وآخر عنصر وقف عليه قارئ الشاشة، عشان نرجّعهم عند الرجوع
+object PageMemory {
+    // المفتاح: اسم الشاشة + عنوان الصفحة. القيمة: [موضع التمرير، رقم آخر عنصر وقف عليه القارئ]
+    val pos = HashMap<String, IntArray>()
+    // صفحات خرجنا منها ولسه هنرجعلها (الشاشة اتوقفت مؤقتًا مش اتقفلت)
+    val pending = HashSet<String>()
+    // يتفعّل قبل إعادة بناء صفحة جوه نفس الشاشة (رجوع أو تحديث) عشان تحتفظ بمكانها
+    var returning = false
+    private val current = java.util.WeakHashMap<Activity, String>()
+    private var hooked = false
+
+    fun hook(act: Activity, key: String) {
+        current[act] = key
+        if (hooked) return
+        hooked = true
+        val h = Handler(Looper.getMainLooper())
+        act.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityPaused(a: Activity) {
+                val k = current[a] ?: return
+                if (!a.isFinishing) pending.add(k)
+            }
+            override fun onActivityResumed(a: Activity) {
+                val k = current[a] ?: return
+                // بعد ما تخلص onResume بتاعة الشاشة (اللي ممكن تعيد بناء الصفحة) نمسح العلامة
+                h.post { pending.remove(k) }
+            }
+            override fun onActivityDestroyed(a: Activity) {
+                val k = current.remove(a) ?: return
+                pending.remove(k)
+            }
+            override fun onActivityCreated(a: Activity, b: Bundle?) {}
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityStopped(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+        })
+    }
+}
+
 class Page(val act: Activity, title: String) {
+    private val key = act.javaClass.simpleName + "|" + title
     val root = LinearLayout(act)
-    val content = LinearLayout(act)
+    // نسجّل آخر عنصر وقف عليه قارئ الشاشة جوه المحتوى
+    val content: LinearLayout = object : LinearLayout(act) {
+        override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) {
+                val i = indexOfChild(child)
+                if (i >= 0) PageMemory.pos[key]?.set(1, i)
+            }
+            return super.onRequestSendAccessibilityEvent(child, event)
+        }
+    }
     val bottom = LinearLayout(act)
     val pinned = LinearLayout(act)
 
@@ -34,6 +89,15 @@ class Page(val act: Activity, title: String) {
         bottom.layoutDirection = View.LAYOUT_DIRECTION_RTL
         val sv = ScrollView(act)
         sv.addView(content)
+        // الرجوع لنفس المكان: لو راجعين لنفس الصفحة نحتفظ بالموضع القديم، غير كده نبدأ من فوق
+        val restore = PageMemory.returning || PageMemory.pending.contains(key)
+        PageMemory.returning = false
+        PageMemory.hook(act, key)
+        if (!restore || PageMemory.pos[key] == null) PageMemory.pos[key] = intArrayOf(0, -1)
+        val mem = PageMemory.pos[key]!!
+        val wantScroll = if (restore) mem[0] else 0
+        val wantFocus = if (restore) mem[1] else -1
+        sv.setOnScrollChangeListener { _, _, y, _, _ -> mem[0] = y }
         root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
         pinned.orientation = LinearLayout.VERTICAL
         pinned.layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -42,6 +106,25 @@ class Page(val act: Activity, title: String) {
         act.setContentView(root)
         act.title = title
         heading(title, 24f)
+        if (wantScroll > 0 || wantFocus >= 0) {
+            val started = System.currentTimeMillis()
+            root.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                override fun onGlobalLayout() {
+                    if (content.height == 0) return
+                    val maxY = content.height - sv.height
+                    val timedOut = System.currentTimeMillis() - started > 3000
+                    // المحتوى ممكن يتضاف بعد شوية (تحميل)، فنستنى لحد ما يطول كفاية
+                    if (wantScroll > maxY && !timedOut) return
+                    root.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                    sv.scrollTo(0, wantScroll)
+                    if (wantFocus >= 0) {
+                        content.postDelayed({
+                            content.getChildAt(wantFocus)?.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                        }, 350)
+                    }
+                }
+            })
+        }
     }
 
     fun heading(text: String, size: Float): TextView {
