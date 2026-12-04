@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -217,7 +218,7 @@ class MainActivity : Activity() {
 
         // شريط الراديو في آخر الشاشة، فوق أزرار الرئيسية والنظرة العامة والرجوع
         page.bottom.addView(radioBar)
-        showTab(0, false)
+        showTab(0, false, false)
     }
 
     private var curTab = -1
@@ -395,7 +396,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showTab(i: Int, withSound: Boolean = true) {
+    private fun showTab(i: Int, withSound: Boolean = true, moveFocus: Boolean = true) {
         // نغمة دخول لكل تبويب لما ننتقل له (مش كل مرة بنضغط عليه وإحنا فيه).
         // مفيش نغمة لو الراديو شغّال أو القراءة الصوتية شغّالة، ولا عند فتح التطبيق (له نغمته الخاصة).
         if (withSound && i != curTab && !radioAudible && !Speaker.isSpeaking()) {
@@ -444,6 +445,27 @@ class MainActivity : Activity() {
             addCard("ترجمة نص", false) { launch("translate_text", "") }
             addCard("اسأل الذكاء الاصطناعي", false) { launch("ask", "") }
         }
+        if (moveFocus) focusFirstItem(i)
+    }
+
+    // بعد اختيار تبويبة: تركيز قارئ الشاشة الفعلي بينتقل لأول وظيفة في محتواها (مش عنوان القسم ولا زر التبويبة)،
+    // فأول سحبة بتكمل من هناك من غير ما تعدي على عناصر التبويبة السابقة
+    private fun focusFirstItem(tab: Int) {
+        (page.content.parent as? ScrollView)?.scrollTo(0, 0)
+        var first: View? = null
+        for (k in 0 until page.content.childCount) {
+            val v = page.content.getChildAt(k)
+            if (v is Button) {
+                first = v
+                break
+            }
+        }
+        val target = first ?: return
+        target.postDelayed({
+            if (curTab == tab && target.isAttachedToWindow) {
+                target.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+            }
+        }, 350)
     }
 
     // ---------- القوائم (نوافذ فيها أزرار مستقلة، وقارئ الشاشة بيقرأ عنوان النافذة أول ما تتفتح) ----------
