@@ -437,6 +437,8 @@ class MainActivity : Activity() {
             addCard("القنوات التلفزيونية المصرية (صوت فقط)", false) { openRadio("tv:eg") }
             addCard("قنوات تلفزيونية عربية (صوت فقط)", false) { openRadio("tv:all") }
         } else {
+            addSection("محادثة حية")
+            addCard("محادثة صوتية حية مع الذكاء الاصطناعي", true) { openLive() }
             addSection("القراءة الصوتية")
             addCard("تحويل النص إلى صوت", false) { startActivity(Intent(this, TtsActivity::class.java)) }
             addCard("قراءة ملف PDF", false) { openPdfReader() }
@@ -561,6 +563,10 @@ class MainActivity : Activity() {
 
     private fun openRadio(section: String) {
         startActivity(Intent(this, com.mostafa.smartvision.radio.RadioActivity::class.java).putExtra("section", section))
+    }
+
+    private fun openLive() {
+        startActivity(Intent(this, LiveActivity::class.java))
     }
 
     private fun openPdfReader() {
