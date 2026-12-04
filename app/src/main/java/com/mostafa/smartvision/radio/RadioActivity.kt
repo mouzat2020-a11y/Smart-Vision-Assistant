@@ -17,6 +17,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -66,6 +68,9 @@ class RadioActivity : Activity() {
     private var lastSelected: RadioStation? = null
     private var scanJob: Job? = null
     private var lastStatusMsg = ""
+    // آخر محطة وقف عليها قارئ الشاشة في القايمة، وهل القارئ واقف على القايمة دلوقتي
+    private var focusedPos = 0
+    private var listFocused = false
 
     private var tvStations: List<RadioStation> = emptyList()
     private var egDirectory: List<RadioStation> = emptyList()
@@ -132,7 +137,13 @@ class RadioActivity : Activity() {
     // ---------------- الواجهة ----------------
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        val root = object : LinearLayout(this) {
+            override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+                // لو قارئ الشاشة راح لأي عنصر برة القايمة نعرف إنه سابها
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED && child !== listView) listFocused = false
+                return super.onRequestSendAccessibilityEvent(child, event)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setPadding(24, 24, 24, 24)
@@ -183,14 +194,25 @@ class RadioActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    if (!suppressSearch) showList(announce = false)
+                    if (!suppressSearch) showList(announce = false, keepPos = false)
                 }
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
         root.addView(searchInput, matchWrap())
 
-        listView = ListView(this).apply {
+        listView = object : ListView(this) {
+            override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) {
+                    val pos = getPositionForView(child)
+                    if (pos >= 0) {
+                        focusedPos = pos
+                        listFocused = true
+                    }
+                }
+                return super.onRequestSendAccessibilityEvent(child, event)
+            }
+        }.apply {
             contentDescription = "قائمة المحطات والقنوات"
             setOnItemClickListener { _, _, position, _ ->
                 val st = displayed.getOrNull(position) ?: return@setOnItemClickListener
@@ -553,7 +575,20 @@ class RadioActivity : Activity() {
         }
     }
 
-    private fun showList(announce: Boolean) {
+    // ننقل تركيز قارئ الشاشة لمحطة معينة في القايمة (بعد ما القايمة تتبني)
+    private fun focusListItem(pos: Int, delayMs: Long) {
+        listView.postDelayed({
+            if (displayed.isEmpty()) return@postDelayed
+            val p = pos.coerceIn(0, displayed.size - 1)
+            val child = listView.getChildAt(p - listView.firstVisiblePosition) ?: return@postDelayed
+            child.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+        }, delayMs)
+    }
+
+    private fun showList(announce: Boolean, keepPos: Boolean = true) {
+        val keepIdx = listView.firstVisiblePosition
+        val keepTop = listView.getChildAt(0)?.top ?: 0
+        val wasFocused = listFocused
         val query = RadioBrowser.norm(searchInput.text?.toString()?.trim().orEmpty())
         val base = baseList()
         displayed = if (query.isEmpty()) base else base.filter {
@@ -567,7 +602,17 @@ class RadioActivity : Activity() {
             "${idx + 1}. ${st.displayName()}$fav$bad"
         }
         listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        if (announce) status("$sectionTitle: ${displayed.size} محطة")
+        if (announce) {
+            // فتح قسم جديد: أول سحبة لقارئ الشاشة تكون على أول محطة
+            focusedPos = 0
+            listView.setSelection(0)
+            status("$sectionTitle: ${displayed.size} محطة")
+            focusListItem(0, 700)
+        } else if (keepPos && displayed.isNotEmpty()) {
+            // تحديث نفس القايمة (مفضلة، إخفاء...): نرجّع التمرير ومكان قارئ الشاشة زي ما كانوا
+            listView.setSelectionFromTop(keepIdx.coerceIn(0, displayed.size - 1), keepTop)
+            if (wasFocused) focusListItem(focusedPos, 450)
+        }
     }
 
     // ---------------- اختيار الأقسام ----------------
