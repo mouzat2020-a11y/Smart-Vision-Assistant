@@ -42,7 +42,12 @@ class SettingsActivity : Activity() {
         startActivity(i)
     }
 
+    // لو الصفحة بتتبني تاني جوه نفس الشاشة (بعد تغيير اختيار مثلًا) نحافظ على مكان المستخدم
+    private var builtOnce = false
+
     private fun build() {
+        if (builtOnce) PageMemory.returning = true
+        builtOnce = true
         keyField = null
         modelField = null
         promptField = null
