@@ -55,4 +55,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // تشغيل نموذج التعرف على العملات على الجهاز نفسه بدون إنترنت (ONNX Runtime)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    // المحادثة الصوتية الحية: اتصال WebSocket مع Gemini Live
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
