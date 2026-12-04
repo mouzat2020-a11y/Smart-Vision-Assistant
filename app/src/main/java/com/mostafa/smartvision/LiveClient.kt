@@ -168,6 +168,20 @@ class LiveClient(private val apiKey: String, private val cfg: Config, private va
         ws?.send("{\"realtimeInput\":{\"audio\":{\"data\":\"" + b64 + "\",\"mimeType\":\"audio/pcm;rate=16000\"}}}")
     }
 
+    // صورة JPEG واحدة (الواجهة بتقبل الصور كفيديو، بحد أقصى صورة في الثانية)
+    fun sendImage(b64: String) {
+        if (!ready || closed) return
+        ws?.send("{\"realtimeInput\":{\"video\":{\"data\":\"" + b64 + "\",\"mimeType\":\"image/jpeg\"}}}")
+    }
+
+    fun sendText(text: String) {
+        if (!ready || closed) return
+        try {
+            ws?.send(JSONObject().put("realtimeInput", JSONObject().put("text", text)).toString())
+        } catch (e: Exception) {
+        }
+    }
+
     fun close() {
         closed = true
         ready = false

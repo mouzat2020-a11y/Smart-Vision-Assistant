@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -18,6 +20,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.TextView
 import com.mostafa.smartvision.radio.RadioService
+import java.io.File
 
 // المحادثة الصوتية الحية مع Gemini: تتكلم فيرد عليك بالصوت فورًا، وتقدر تقاطعه.
 // الاتصال في LiveClient، والميكروفون والسماعة في LiveAudio، وهنا ربط الشاشة والحالات.
@@ -35,6 +38,9 @@ class LiveActivity : Activity() {
         )
         val VOICES = listOf("Kore", "Puck", "Zephyr", "Aoede", "Charon", "Fenrir", "Leda", "Orus")
         private const val REQ_MIC = 77
+        private const val REQ_CAM = 78
+        private const val REQ_SHOT = 88
+        private const val REQ_CAM2 = 79
         private const val S_IDLE = 0
         private const val S_CONNECTING = 1
         private const val S_LISTENING = 2
@@ -51,6 +57,11 @@ class LiveActivity : Activity() {
     private lateinit var btnStart: Button
     private lateinit var btnMute: Button
     private lateinit var btnQuiet: Button
+    private lateinit var btnSee: Button
+    private lateinit var btnWatch: Button
+    private var liveCam: LiveCamera? = null
+    private var contWanted = false
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
     private lateinit var chkHalf: CheckBox
     private lateinit var btnLang: Button
     private lateinit var btnVoice: Button
@@ -75,6 +86,8 @@ class LiveActivity : Activity() {
     private var lastInputAt = 0L
     private val lines = ArrayList<String>()
     private var lastRole = 0
+    private var cameraOpen = false
+    private var lastImageAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,7 +96,7 @@ class LiveActivity : Activity() {
         page = Page(this, "محادثة صوتية حية")
         page.text(
             "تكلّم بصوتك والذكاء الاصطناعي بيرد عليك بالصوت فورًا، وتقدر تقاطعه في نص كلامه. " +
-                "زر ابدأ المحادثة في أسفل الشاشة، وتحته زر كتم الميكروفون، وتحته زر اسكت الرد. " +
+                "زر ابدأ المحادثة في أسفل الشاشة، وتحته زر كتم الميكروفون، وتحته زر اسكت الرد، وتحته زر شوف اللي قدامي، وتحته زر أوصف ما أمامي للوصف المستمر. " +
                 "الأفضل تلبس سماعة عشان الصدى.",
             16f
         )
@@ -133,6 +146,10 @@ class LiveActivity : Activity() {
         btnStart.minHeight = (96 * resources.displayMetrics.density).toInt()
         btnMute = page.pinnedButton("كتم الميكروفون") { onMutePressed() }
         btnQuiet = page.pinnedButton("اسكت الرد الحالي") { onQuietPressed() }
+        btnSee = page.pinnedButton("شوف اللي قدامي") { onSeePressed() }
+        btnWatch = page.pinnedButton("أوصف ما أمامي: متوقف") { onWatchPressed() }
+        btnWatch.contentDescription = "أوصف ما أمامي. زر تشغيل وإيقاف. بيشغّل الكاميرا وتفضل توصفلك اللي قدامك. حالته دلوقتي متوقف."
+        btnSee.contentDescription = "شوف اللي قدامي. بيصوّر صورة واحدة ويقولك إيه اللي قدامك. المحادثة لازم تكون شغالة."
         page.bottomButton("رجوع") {
             if (wantRunning) stopAll("", LiveAudio.TONE_STOP)
             finish()
@@ -177,11 +194,17 @@ class LiveActivity : Activity() {
     private fun systemText(): String {
         return if (prefs.getString("lang", "ar") == "ar") {
             "إنت مساعد صوتي ودود بيتكلم مع شخص كفيف بالعامية المصرية. جاوب بجمل قصيرة وواضحة، من غير رموز ولا قوايم طويلة. " +
-                "لو مش متأكد من حاجة قول إنك مش متأكد وماتخمّنش. مفيش صورة ولا كاميرا في المحادثة دي، فماتدّعيش إنك شايف حاجة. " +
+                "لو مش متأكد من حاجة قول إنك مش متأكد وماتخمّنش. إنت مش شايف حاجة غير لما المستخدم يبعتلك صورة بزر شوف اللي قدامي أو يشغّل أوصف ما أمامي، فماتدّعيش إنك شايف حاجة قبل كده. " +
+                "لما توصلك صورة: صفها بجمل قصيرة، أهم حاجة الأول، وقول مكان كل حاجة (يمين، شمال، قدام، فوق، تحت) وماتقدّرش مسافات بالمتر. " +
+                "لو الصورة مش واضحة، أو مهزوزة، أو غامقة، أو الحاجة مقصوصة، قوله بالظبط يحرك الموبايل إزاي: يبعده شوية، يقرّبه، يرفعه، يوطّيه، يلف يمين أو شمال، أو يشغّل الفلاش، وبعدين يضغط شوف اللي قدامي تاني. " +
+                "في الوصف المستمر بتوصلك صورة تقريبًا كل ثانية: اتكلم بس لما يتغير حاجة مهمة، وماتكررش اللي قلته، وخليك مختصر. " +
                 "لو المستخدم قاطعك سيبه يتكلم."
         } else {
             "You are a friendly voice assistant talking with a blind person. Answer in short, clear sentences with no symbols or long lists. " +
-                "If you are not sure, say so and do not guess. There is no camera or image in this conversation, so never claim to see anything. " +
+                "If you are not sure, say so and do not guess. You see nothing unless the user sends a picture with the See button or turns on continuous description, so never claim to see anything before that. " +
+                "When a picture arrives: describe it in short sentences, most important first, and say where things are (left, right, ahead, up, down); do not estimate distances in meters. " +
+                "If the picture is unclear, shaky, dark or cropped, tell the user exactly how to move the phone: move it back a little, closer, up, down, turn left or right, or turn on the flash, then press the See button again. " +
+                "In continuous mode you get a new picture about every second: speak only when something important changes, never repeat what you already said, and keep it short. " +
                 "If the user interrupts you, stop and listen."
         }
     }
@@ -203,6 +226,7 @@ class LiveActivity : Activity() {
                 .setMessage(
                     "المحادثة الحية بتبعت صوتك من الميكروفون لخدمة Gemini بتاعة جوجل عن طريق مفتاحك. " +
                         "على الخطة المجانية جوجل ممكن تستخدم الكلام ده لتحسين منتجاتها. " +
+                        "ولو استخدمت زر شوف اللي قدامي، الصورة كمان بتتبعت لجوجل. " +
                         "التطبيق نفسه مش بيحفظ تسجيلات، ونص المحادثة بيتمسح لما تقفل الشاشة. " +
                         "محتاجين إذن الميكروفون. تلبس سماعة أحسن عشان الصدى."
                 )
@@ -227,6 +251,26 @@ class LiveActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAM2) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startContinuous()
+            } else {
+                Ui.message(this, "إذن الكاميرا", "من غير إذن الكاميرا زر أوصف ما أمامي مش هيشتغل. افتح إعدادات الهاتف، ثم التطبيقات، ثم المساعد البصري الذكي، ثم الأذونات، ثم الكاميرا، واختار سماح. المحادثة الصوتية لسه شغالة.")
+            }
+            return
+        }
+        if (requestCode == REQ_CAM) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                launchCamera()
+            } else {
+                Ui.message(
+                    this,
+                    "إذن الكاميرا",
+                    "من غير إذن الكاميرا زر شوف اللي قدامي مش هيشتغل. افتح إعدادات الهاتف، ثم التطبيقات، ثم المساعد البصري الذكي، ثم الأذونات، ثم الكاميرا، واختار سماح. المحادثة الصوتية لسه شغالة."
+                )
+            }
+            return
+        }
         if (requestCode != REQ_MIC) return
         if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             beginSession()
@@ -259,6 +303,227 @@ class LiveActivity : Activity() {
         a.clearPlayback()
         ignoreAudio = true
         if (state == S_SPEAKING) setState(S_LISTENING, null, false)
+    }
+
+    // ---------- أوصف ما أمامي (وصف مستمر، صورة كل ثانية) ----------
+
+    private fun onWatchPressed() {
+        if (liveCam != null) {
+            stopContinuous("الوصف المستمر متوقف. المحادثة الصوتية شغالة زي ما هي.")
+            return
+        }
+        val c = client
+        if (!wantRunning) {
+            Ui.message(this, "المحادثة الحية", "ابدأ المحادثة الأول: اضغط زر ابدأ المحادثة، وبعد ما يقول جاهز اضغط أوصف ما أمامي.")
+            return
+        }
+        if (c == null || !c.isReady) {
+            Ui.message(this, "المحادثة الحية", "استنى لحد ما يقول جاهز، وبعدها اضغط أوصف ما أمامي.")
+            return
+        }
+        val firstCam = !prefs.getBoolean("consent_cam", false)
+        val firstWarn = !prefs.getBoolean("warn_cont", false)
+        if (firstCam || firstWarn) {
+            AlertDialog.Builder(this)
+                .setTitle("وصف مستمر بالكاميرا")
+                .setMessage(
+                    "تنبيه مرة واحدة: الكاميرا هتفضل شغالة وتبعت صورة كل ثانية لخدمة Gemini بتاعة جوجل، وده بيستهلك إنترنت أكتر، وبيقصّر عمر المحادثة وممكن تقف أسرع. " +
+                        "على الخطة المجانية جوجل ممكن تستخدم الصور لتحسين منتجاتها. التطبيق مش بيحفظ الصور. " +
+                        "بعد موافق، الهاتف هيسألك على إذن الكاميرا: اضغط سماح. تقدر توقفها في أي وقت بنفس الزر."
+                )
+                .setPositiveButton("موافق") { _, _ ->
+                    prefs.edit().putBoolean("consent_cam", true).putBoolean("warn_cont", true).apply()
+                    askCameraThenWatch()
+                }
+                .setNegativeButton("لا", null)
+                .show()
+            return
+        }
+        askCameraThenWatch()
+    }
+
+    private fun askCameraThenWatch() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startContinuous()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM2)
+        }
+    }
+
+    private fun startContinuous() {
+        val c = client
+        if (!wantRunning || c == null || !c.isReady || liveCam != null) return
+        val cam = LiveCamera(
+            { b64 ->
+                val cc = client
+                if (wantRunning && cc != null && cc.isReady && liveCam != null) cc.sendImage(b64)
+            },
+            { }
+        )
+        if (!cam.start()) {
+            Ui.message(this, "الكاميرا", "تعذر تشغيل الكاميرا. يمكن تطبيق تاني بيستخدمها. المحادثة الصوتية لسه شغالة.")
+            return
+        }
+        liveCam = cam
+        contWanted = true
+        // لو حصل اتصال بالهاتف أو تطبيق تاني خد الصوت، نوقف الكاميرا
+        val fl = AudioManager.OnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                h.post { if (liveCam != null) stopContinuous("الوصف المستمر اتوقف لأن في مكالمة أو تطبيق تاني خد الصوت.") }
+            }
+        }
+        focusListener = fl
+        try {
+            @Suppress("DEPRECATION")
+            (getSystemService(AUDIO_SERVICE) as AudioManager).requestAudioFocus(fl, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        } catch (e: Exception) {
+        }
+        btnWatch.text = "أوصف ما أمامي: شغال"
+        btnWatch.contentDescription = "أوصف ما أمامي. زر تشغيل وإيقاف. حالته دلوقتي شغال. اضغط عشان توقفه."
+        announce("الوصف المستمر شغال")
+        val ar = prefs.getString("lang", "ar") == "ar"
+        c.sendText(if (ar) "شغّلت الكاميرا. هيجيلك صورة كل ثانية. وصفلي اللي قدامي مرة، وبعدها قولي بس لما يتغير حاجة مهمة."
+        else "I turned the camera on. You will get a picture every second. Describe what is ahead once, then only tell me when something important changes.")
+    }
+
+    private fun stopContinuous(msg: String) {
+        val cam = liveCam
+        liveCam = null
+        contWanted = false
+        cam?.stop()
+        try {
+            val fl = focusListener
+            if (fl != null) {
+                @Suppress("DEPRECATION")
+                (getSystemService(AUDIO_SERVICE) as AudioManager).abandonAudioFocus(fl)
+            }
+        } catch (e: Exception) {
+        }
+        focusListener = null
+        btnWatch.text = "أوصف ما أمامي: متوقف"
+        btnWatch.contentDescription = "أوصف ما أمامي. زر تشغيل وإيقاف. بيشغّل الكاميرا وتفضل توصفلك اللي قدامك. حالته دلوقتي متوقف."
+        if (cam != null && msg.isNotEmpty()) announce(msg)
+    }
+
+    private fun announce(t: String) {
+        status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        status.text = t
+        status.announceForAccessibility(t)
+    }
+
+    // ---------- شوف اللي قدامي (صورة واحدة لكل ضغطة) ----------
+
+    private fun onSeePressed() {
+        val c = client
+        if (!wantRunning) {
+            Ui.message(this, "المحادثة الحية", "ابدأ المحادثة الأول: اضغط زر ابدأ المحادثة، وبعد ما يقول جاهز اضغط شوف اللي قدامي.")
+            return
+        }
+        if (c == null || !c.isReady) {
+            Ui.message(this, "المحادثة الحية", "استنى لحد ما يقول جاهز، وبعدها اضغط شوف اللي قدامي.")
+            return
+        }
+        if (!prefs.getBoolean("consent_cam", false)) {
+            AlertDialog.Builder(this)
+                .setTitle("صورة للذكاء الاصطناعي")
+                .setMessage(
+                    "زر شوف اللي قدامي بيصوّر صورة واحدة كل ضغطة ويبعتها لخدمة Gemini بتاعة جوجل عشان يوصفلك اللي قدامك. " +
+                        "على الخطة المجانية جوجل ممكن تستخدم الصورة لتحسين منتجاتها. " +
+                        "التطبيق مش بيحفظ الصورة، وبيمسحها بعد الإرسال. " +
+                        "بعد ما تضغط موافق، الهاتف هيسألك على إذن الكاميرا: اضغط سماح."
+                )
+                .setPositiveButton("موافق") { _, _ ->
+                    prefs.edit().putBoolean("consent_cam", true).apply()
+                    askCameraThenOpen()
+                }
+                .setNegativeButton("لا", null)
+                .show()
+            return
+        }
+        askCameraThenOpen()
+    }
+
+    private fun askCameraThenOpen() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchCamera()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM)
+        }
+    }
+
+    // نفس كاميرا التطبيق (CameraActivity). المحادثة والميكروفون يفضلوا شغالين وقت الكاميرا
+    private fun launchCamera() {
+        if (!wantRunning) return
+        if (liveCam != null) stopContinuous("الوصف المستمر اتوقف عشان تصوّر صورة.")
+        cameraOpen = true
+        try {
+            startActivityForResult(Intent(this, CameraActivity::class.java), REQ_SHOT)
+        } catch (e: Exception) {
+            cameraOpen = false
+            Ui.message(this, "الكاميرا", "تعذر فتح الكاميرا. المحادثة الصوتية لسه شغالة.")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SHOT) return
+        cameraOpen = false
+        if (resultCode == RESULT_OK) {
+            val path = data?.getStringExtra("path")
+            if (path == null) {
+                Ui.toast(this, "لم تصل صورة")
+            } else {
+                sendPicture(path)
+            }
+        } else if (resultCode == RESULT_FIRST_USER) {
+            Ui.message(this, "الكاميرا", (data?.getStringExtra("reason") ?: "تعذر تشغيل الكاميرا") + ". المحادثة الصوتية لسه شغالة، وتقدر تضغط شوف اللي قدامي تاني.")
+        } else {
+            Ui.toast(this, "اتلغى التصوير")
+        }
+    }
+
+    // الصورة بتتصغّر وتتحوّل JPEG بنفس دالة التطبيق، وبتتبعت صورة واحدة بس، وبعدها طلب الوصف بنص
+    private fun sendPicture(path: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastImageAt < 3000) {
+            try { File(path).delete() } catch (e: Exception) { }
+            Ui.toast(this, "استنى ثواني قبل الصورة الجاية")
+            return
+        }
+        lastImageAt = now
+        val ownerGen = curGen
+        Ui.toast(this, "جاري إرسال الصورة")
+        kotlin.concurrent.thread {
+            var b64: String? = null
+            try {
+                b64 = Img.loadB64(this, Uri.fromFile(File(path)), 1024)
+            } catch (e: Throwable) {
+            }
+            try { File(path).delete() } catch (e: Exception) { }
+            h.post {
+                val c = client
+                if (!wantRunning || ownerGen != curGen || c == null || !c.isReady) {
+                    Ui.message(this, "الصورة", "المحادثة اتقطعت قبل ما الصورة تتبعت. ابدأ المحادثة وجرّب تاني.")
+                } else if (b64 == null) {
+                    Ui.message(this, "الصورة", "تعذر تجهيز الصورة. جرّب تاني.")
+                } else {
+                    audio?.clearPlayback()
+                    ignoreAudio = false
+                    c.sendImage(b64)
+                    lines.add("(تم إرسال صورة)")
+                    lastRole = 0
+                    transcript.text = lines.joinToString("\n\n")
+                    val ar = prefs.getString("lang", "ar") == "ar"
+                    val ask = if (ar) "دي صورة من الكاميرا اللي قدامي. وصفلي اللي فيها بسرعة، ولو مش واضحة قولي أحرك الموبايل إزاي."
+                    else "This is a picture from the camera in front of me. Describe it quickly, and if it is unclear tell me how to move the phone."
+                    // نستنى شوية عشان الصورة توصل قبل الطلب (الترتيب بين الصوت والصورة والنص مش مضمون)
+                    h.postDelayed({
+                        val c2 = client
+                        if (wantRunning && ownerGen == curGen && c2 != null && c2.isReady) c2.sendText(ask)
+                    }, 700)
+                }
+            }
+        }
     }
 
     // ---------- الجلسة ----------
@@ -426,6 +691,7 @@ class LiveActivity : Activity() {
     }
 
     private fun stopAll(msg: String, tone: Int) {
+        if (liveCam != null) stopContinuous("")
         wantRunning = false
         curGen++
         reconToken++
@@ -494,11 +760,13 @@ class LiveActivity : Activity() {
     // ---------- دورة الحياة ----------
 
     override fun onStop() {
-        if (wantRunning) stopAll("المحادثة وقفت لأن الشاشة اتقفلت أو التطبيق راح للخلفية.", LiveAudio.TONE_STOP)
+        if (liveCam != null) stopContinuous("")
+        if (wantRunning && !cameraOpen) stopAll("المحادثة وقفت لأن الشاشة اتقفلت أو التطبيق راح للخلفية.", LiveAudio.TONE_STOP)
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (liveCam != null) stopContinuous("")
         if (wantRunning) stopAll("", LiveAudio.TONE_NONE)
         h.removeCallbacksAndMessages(null)
         super.onDestroy()
