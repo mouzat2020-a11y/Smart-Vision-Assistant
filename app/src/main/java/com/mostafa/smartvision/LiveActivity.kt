@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.CheckBox
@@ -36,6 +37,9 @@ class LiveActivity : Activity() {
             "gemini-3.1-flash-live-preview",
             "gemini-2.5-flash-native-audio-preview-12-2025"
         )
+        const val HELP_TEXT = "تكلّم بصوتك والذكاء الاصطناعي بيرد عليك بالصوت فورًا، وتقدر تقاطعه في نص كلامه. " +
+                "زر ابدأ المحادثة في أسفل الشاشة، وتحته زر كتم الميكروفون، وتحته زر اسكت الرد، وتحته زر شوف اللي قدامي، وتحته زر أوصف ما أمامي للوصف المستمر، وتحتهم زر المزيد فيه الإعدادات ونص المحادثة. " +
+                "الأفضل تلبس سماعة عشان الصدى."
         val VOICES = listOf("Kore", "Puck", "Zephyr", "Aoede", "Charon", "Fenrir", "Leda", "Orus")
         private const val REQ_MIC = 77
         private const val REQ_CAM = 78
@@ -62,10 +66,9 @@ class LiveActivity : Activity() {
     private var liveCam: LiveCamera? = null
     private var contWanted = false
     private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
-    private lateinit var chkHalf: CheckBox
-    private lateinit var btnLang: Button
-    private lateinit var btnVoice: Button
-    private lateinit var btnModel: Button
+    private var halfOn = false
+    private lateinit var btnMore: Button
+    private val ctrls = ArrayList<Button>()
 
     private val prefs by lazy { getSharedPreferences("live_voice", MODE_PRIVATE) }
 
@@ -94,53 +97,12 @@ class LiveActivity : Activity() {
         Store.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         page = Page(this, "محادثة صوتية حية")
-        page.text(
-            "تكلّم بصوتك والذكاء الاصطناعي بيرد عليك بالصوت فورًا، وتقدر تقاطعه في نص كلامه. " +
-                "زر ابدأ المحادثة في أسفل الشاشة، وتحته زر كتم الميكروفون، وتحته زر اسكت الرد، وتحته زر شوف اللي قدامي، وتحته زر أوصف ما أمامي للوصف المستمر. " +
-                "الأفضل تلبس سماعة عشان الصدى.",
-            16f
-        )
         status = page.text("", 20f)
-        page.section("الإعدادات")
+        transcript = TextView(this)
+        transcript.text = "لسه مفيش كلام."
         val defHalf = !LiveAudio(this).headsetConnected()
         val half = prefs.getInt("half", -1)
-        chkHalf = page.check(
-            "وقف الميكروفون وقت كلام الذكاء الاصطناعي (أحسن لو من غير سماعة)",
-            if (half == -1) defHalf else half == 1
-        ) { v ->
-            prefs.edit().putInt("half", if (v) 1 else 0).apply()
-            audio?.halfDuplex = v
-        }
-        btnLang = page.button("") {
-            val ar = prefs.getString("lang", "ar") == "ar"
-            prefs.edit().putString("lang", if (ar) "en" else "ar").apply()
-            refreshSettingsButtons()
-            if (wantRunning) Ui.toast(this, "التغيير هيشتغل في المحادثة الجاية")
-        }
-        btnVoice = page.button("") {
-            Ui.choose(this, "اختار الصوت", VOICES) { i ->
-                prefs.edit().putString("voice", VOICES[i]).apply()
-                refreshSettingsButtons()
-                if (wantRunning) Ui.toast(this, "التغيير هيشتغل في المحادثة الجاية")
-            }
-        }
-        btnModel = page.button("") {
-            val items = ArrayList<String>()
-            items.add("تلقائي (الأحدث ثم الأقدم)")
-            items.addAll(MODELS)
-            Ui.choose(this, "اختار النموذج", items) { i ->
-                prefs.edit().putString("model", if (i == 0) "auto" else MODELS[i - 1]).apply()
-                refreshSettingsButtons()
-                if (wantRunning) Ui.toast(this, "التغيير هيشتغل في المحادثة الجاية")
-            }
-        }
-        refreshSettingsButtons()
-        page.section("نص المحادثة")
-        transcript = page.text("لسه مفيش كلام.", 17f)
-        transcript.setTextIsSelectable(true)
-        page.button("نسخ نص المحادثة") {
-            if (lines.isEmpty()) Ui.toast(this, "مفيش نص") else Ui.copy(this, lines.joinToString("\n\n"))
-        }
+        halfOn = if (half == -1) defHalf else half == 1
         btnStart = page.pinnedButton("ابدأ المحادثة") { onStartPressed() }
         btnStart.textSize = 22f
         btnStart.minHeight = (96 * resources.displayMetrics.density).toInt()
@@ -150,24 +112,96 @@ class LiveActivity : Activity() {
         btnWatch = page.pinnedButton("أوصف ما أمامي: متوقف") { onWatchPressed() }
         btnWatch.contentDescription = "أوصف ما أمامي. زر تشغيل وإيقاف. بيشغّل الكاميرا وتفضل توصفلك اللي قدامك. حالته دلوقتي متوقف."
         btnSee.contentDescription = "شوف اللي قدامي. بيصوّر صورة واحدة ويقولك إيه اللي قدامك. المحادثة لازم تكون شغالة."
+        btnMore = page.bottomButton("المزيد: الإعدادات ونص المحادثة وشرح الشاشة") { onMorePressed() }
         page.bottomButton("رجوع") {
             if (wantRunning) stopAll("", LiveAudio.TONE_STOP)
             finish()
         }
         setState(S_IDLE, null, false)
-        btnStart.postDelayed({
-            btnStart.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
-        }, 600)
+        ctrls.addAll(listOf(btnStart, btnMute, btnQuiet, btnSee, btnWatch, btnMore))
+        for (k in ctrls.indices) {
+            ctrls[k].accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun sendAccessibilityEvent(host: View, eventType: Int) {
+                    if (eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) {
+                        prefs.edit().putInt("last_ctl", k).apply()
+                    }
+                    super.sendAccessibilityEvent(host, eventType)
+                }
+            }
+        }
+        focusControl(prefs.getInt("last_ctl", 0), 700)
     }
 
     // ---------- الإعدادات ----------
 
-    private fun refreshSettingsButtons() {
+    // ---------- المزيد (الإعدادات ونص المحادثة والشرح) ----------
+
+    private fun focusControl(i: Int, delay: Long) {
+        val t = ctrls.getOrNull(i) ?: ctrls.getOrNull(0) ?: return
+        t.postDelayed({
+            if (t.isAttachedToWindow) t.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+        }, delay)
+    }
+
+    private fun onMorePressed() {
+        Ui.choose(this, "المزيد", listOf("الإعدادات", "نص المحادثة", "شرح الشاشة")) { i ->
+            when (i) {
+                0 -> showSettings()
+                1 -> showTranscript()
+                else -> Ui.message(this, "شرح الشاشة", HELP_TEXT)
+            }
+        }
+    }
+
+    private fun showTranscript() {
+        if (lines.isEmpty()) {
+            Ui.message(this, "نص المحادثة", "لسه مفيش كلام.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("نص المحادثة")
+            .setMessage(lines.joinToString("\n\n"))
+            .setPositiveButton("نسخ") { _, _ -> Ui.copy(this, lines.joinToString("\n\n")) }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun showSettings() {
         val ar = prefs.getString("lang", "ar") == "ar"
-        btnLang.text = "اللغة: " + (if (ar) "عربي مصري" else "English") + " (اضغط للتغيير)"
-        btnVoice.text = "الصوت: " + (prefs.getString("voice", "Kore") ?: "Kore") + " (اضغط للاختيار)"
         val m = prefs.getString("model", "auto") ?: "auto"
-        btnModel.text = "النموذج: " + (if (m == "auto" || !MODELS.contains(m)) "تلقائي" else m) + " (اضغط للاختيار)"
+        val items = listOf(
+            "وقف الميكروفون وقت كلام الذكاء الاصطناعي: " + (if (halfOn) "شغال" else "متوقف"),
+            "اللغة: " + (if (ar) "عربي مصري" else "English"),
+            "الصوت: " + (prefs.getString("voice", "Kore") ?: "Kore"),
+            "النموذج: " + (if (m == "auto" || !MODELS.contains(m)) "تلقائي" else m)
+        )
+        Ui.choose(this, "الإعدادات", items) { i ->
+            when (i) {
+                0 -> {
+                    halfOn = !halfOn
+                    prefs.edit().putInt("half", if (halfOn) 1 else 0).apply()
+                    audio?.halfDuplex = halfOn
+                    Ui.toast(this, "وقف الميكروفون وقت كلام الذكاء الاصطناعي: " + (if (halfOn) "شغال" else "متوقف"))
+                }
+                1 -> {
+                    prefs.edit().putString("lang", if (ar) "en" else "ar").apply()
+                    Ui.toast(this, "اللغة: " + (if (ar) "English" else "عربي مصري") + ". هتشتغل في المحادثة الجاية")
+                }
+                2 -> Ui.choose(this, "اختار الصوت", VOICES) { v ->
+                    prefs.edit().putString("voice", VOICES[v]).apply()
+                    Ui.toast(this, "الصوت: " + VOICES[v] + ". هيشتغل في المحادثة الجاية")
+                }
+                else -> {
+                    val ms = ArrayList<String>()
+                    ms.add("تلقائي (الأحدث ثم الأقدم)")
+                    ms.addAll(MODELS)
+                    Ui.choose(this, "اختار النموذج", ms) { v ->
+                        prefs.edit().putString("model", if (v == 0) "auto" else MODELS[v - 1]).apply()
+                        Ui.toast(this, "تم اختيار النموذج. هيشتغل في المحادثة الجاية")
+                    }
+                }
+            }
+        }
     }
 
     private fun langOk(model: String): Boolean {
@@ -468,6 +502,7 @@ class LiveActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_SHOT) return
         cameraOpen = false
+        focusControl(3, 500)
         if (resultCode == RESULT_OK) {
             val path = data?.getStringExtra("path")
             if (path == null) {
@@ -533,8 +568,8 @@ class LiveActivity : Activity() {
         stopRadioIfRunning()
         val a = LiveAudio(this)
         val hv = prefs.getInt("half", -1)
-        if (hv == -1) chkHalf.isChecked = !a.headsetConnected()
-        a.halfDuplex = chkHalf.isChecked
+        if (hv == -1) halfOn = !a.headsetConnected()
+        a.halfDuplex = halfOn
         val err = a.start(
             { pcm -> client?.sendAudio(pcm) },
             { h.post { if (wantRunning) stopAll("المحادثة اتقطعت لأن تطبيق تاني (مكالمة غالبًا) أخذ الصوت.", LiveAudio.TONE_STOP) } },
