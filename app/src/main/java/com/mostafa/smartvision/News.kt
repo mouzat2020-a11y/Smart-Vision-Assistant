@@ -316,7 +316,7 @@ class NewsActivity : Activity() {
     }
 
     private fun backToTop() {
-        if (direct) finish() else showMain()
+        if (direct) finish() else { PageMemory.returning = true; showMain() }
     }
 
     private fun applyCountry() {
@@ -394,7 +394,7 @@ class NewsActivity : Activity() {
         val p = Page(this, sec.name + " - " + cat.name)
         val st = p.label("جاري تحميل " + cat.name + "، انتظر قليلًا")
         Ui.live(st)
-        p.bottomButton("رجوع") { openSection(si) }
+        p.bottomButton("رجوع") { PageMemory.returning = true; openSection(si) }
         val limit = if (foreign) 12 else if (sec.kind == "news") 15 else 20
         Http.thread(ownerTag) {
             val res = NewsData.loadUrls(cat.urls, cat.fallback, limit, ownerTag) { my != token }
@@ -420,7 +420,7 @@ class NewsActivity : Activity() {
         val st = p.label(err ?: "لا توجد أخبار دلوقتي")
         Ui.live(st)
         p.button("إعادة المحاولة") { openHeadlines(ci, true) }
-        p.bottomButton("رجوع") { openSection(si) }
+        p.bottomButton("رجوع") { PageMemory.returning = true; openSection(si) }
         p.root.announceForAccessibility(err ?: "لا توجد أخبار")
     }
 
@@ -441,7 +441,7 @@ class NewsActivity : Activity() {
             val label = n.title + " — " + n.source + (if (a.isNotEmpty()) " — " + a else "")
             p.button(label) { openItem(i) }
         }
-        p.bottomButton("رجوع") { openSection(si) }
+        p.bottomButton("رجوع") { PageMemory.returning = true; openSection(si) }
         p.root.announceForAccessibility("تم تحميل " + items.size + " خبرًا")
         if (prefList !== items) prefetch()
     }
@@ -524,6 +524,7 @@ class NewsActivity : Activity() {
             p.text(n.full, 18f)
         }
         p.bottomButton("رجوع للعناوين") {
+            PageMemory.returning = true
             Speaker.stop()
             showHeadlines()
         }
@@ -663,6 +664,8 @@ class NewsActivity : Activity() {
     // الرجوع يطلع مستوى واحد، ولا يخرج من القارئ كله إلا من الشاشة الرئيسية
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        // الرجوع بين شاشات الأخبار يرجّعك لنفس المكان والعنصر اللي كنت واقف عليه
+        if (screen in 1..5) PageMemory.returning = true
         when (screen) {
             3 -> {
                 Speaker.stop()
