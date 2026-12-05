@@ -566,6 +566,8 @@ class RadioService : MediaSessionService() {
         clearSleep()
         stopForeground(STOP_FOREGROUND_REMOVE)
         updateState(isPlaying = false, isPaused = false, isBuffering = false, isRecording = false, playerType = "", streamType = "", msg = "تم إيقاف الراديو")
+        // مفيش حاجة شغالة، فالخدمة تقفل نفسها بدل ما تفضل قاعدة في الخلفية من غير داعي
+        stopSelf()
     }
 
     fun setSleepTimer(minutes: Int) {
