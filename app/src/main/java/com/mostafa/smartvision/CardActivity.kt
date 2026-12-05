@@ -20,6 +20,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -203,6 +204,7 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
     private var frameRotation = 90
     private var pendingStart: (() -> Unit)? = null
     private var lastActivityAt = System.currentTimeMillis()
+    private var idleScheduled = false
 
     private var recognizer: TextRecognizer? = null
 
@@ -230,6 +232,7 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
     private lateinit var surface: SurfaceView
     private lateinit var stopBtn: Button
+    private lateinit var bankBtn: Button
     private lateinit var flashBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -274,7 +277,7 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
 
         stopBtn = addButton("إيقاف القراءة", 18f) { stopWork(true) }
         stopBtn.visibility = View.GONE
-        addButton("بطاقة بنك أو عضوية", 20f) { startBank() }
+        bankBtn = addButton("بطاقة بنك أو عضوية", 20f) { startBank() }
         addButton("بطاقة الرقم القومي", 20f) { startId() }
         addButton("قول تاني", 18f) { repeatLast() }
         flashBtn = addButton("تشغيل الفلاش", 16f) { toggleFlash() }
@@ -409,7 +412,14 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun setWorking(b: Boolean) {
+        // لو التركيز كان على زر الإيقاف وهو بيتخفي، نرجّعه لزر البطاقة عشان ما يضيعش
+        val hadFocus = stopBtn.isAccessibilityFocused
         stopBtn.visibility = if (b) View.VISIBLE else View.GONE
+        if (!b && hadFocus) {
+            bankBtn.post {
+                bankBtn.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+            }
+        }
     }
 
     private fun stopWork(speakIt: Boolean) {
@@ -438,6 +448,7 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
         torchWanted = !torchWanted
         applyTorch()
         flashBtn.text = if (torchWanted) "إطفاء الفلاش" else "تشغيل الفلاش"
+        flashBtn.contentDescription = if (torchWanted) "الفلاش شغال. اضغط لإطفائه" else "الفلاش متوقف. اضغط لتشغيله"
         Speaker.speak(if (torchWanted) "الفلاش اشتغل" else "الفلاش اتطفى")
     }
 
@@ -477,6 +488,24 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    // إغلاق الكاميرا لوحده لو الشاشة اتسابت فترة من غير أي استخدام، لتوفير البطارية
+    private fun scheduleIdleCheck() {
+        if (idleScheduled) return
+        idleScheduled = true
+        ui.postDelayed({ idleCheck() }, 15000L)
+    }
+
+    private fun idleCheck() {
+        idleScheduled = false
+        if (destroyed || camera == null) return
+        if (mode == 0 && System.currentTimeMillis() - lastActivityAt >= 120000L) {
+            releaseCamera()
+            say("الكاميرا اتقفلت لتوفير البطارية. اختار نوع البطاقة لما تحتاج تقراها.")
+            return
+        }
+        scheduleIdleCheck()
+    }
+
     private fun releaseCamera() {
         try { camera?.setOneShotPreviewCallback(null) } catch (e: Exception) { }
         try { camera?.stopPreview() } catch (e: Exception) { }
@@ -487,6 +516,7 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
         hasFlash = false
         torchWanted = false
         flashBtn.text = "تشغيل الفلاش"
+        flashBtn.contentDescription = "الفلاش متوقف. اضغط لتشغيله"
     }
 
     private fun bestSize(list: List<Camera.Size>, vw: Int, vh: Int, maxW: Int): Camera.Size {
@@ -574,6 +604,8 @@ class CardActivity : Activity(), SurfaceHolder.Callback {
             cam.startPreview()
             previewing = true
             applyTorch()
+            lastActivityAt = System.currentTimeMillis()
+            scheduleIdleCheck()
             val p = pendingStart
             pendingStart = null
             if (p != null) p()

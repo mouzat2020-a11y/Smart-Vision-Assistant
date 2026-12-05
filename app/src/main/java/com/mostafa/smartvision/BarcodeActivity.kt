@@ -283,10 +283,12 @@ class BarcodeActivity : Activity(), SurfaceHolder.Callback {
 
     private fun updateCamButton() {
         camBtn.text = if (cameraWanted) "إيقاف الكاميرا" else "تشغيل الكاميرا"
+        camBtn.contentDescription = if (cameraWanted) "الكاميرا شغالة. اضغط لإيقافها" else "الكاميرا متوقفة. اضغط لتشغيلها"
     }
 
     private fun updateFlashButton() {
         flashBtn.text = if (torchWanted) "إطفاء الفلاش" else "تشغيل الفلاش"
+        flashBtn.contentDescription = if (torchWanted) "الفلاش شغال. اضغط لإطفائه" else "الفلاش متوقف. اضغط لتشغيله"
     }
 
     private fun toggleFlash() {
@@ -558,7 +560,9 @@ class BarcodeActivity : Activity(), SurfaceHolder.Callback {
                 currentValue = ""
             }
         }
-        ui.postDelayed({ requestFrame() }, 150L)
+        // لو بقالنا فترة مش لاقيين حاجة، نبطّأ الإطارات للنص لتوفير البطارية
+        val gap = if (System.currentTimeMillis() - lastActivityAt > 8000L) 300L else 150L
+        ui.postDelayed({ requestFrame() }, gap)
     }
 
     // ---------------- نطق النتيجة ----------------

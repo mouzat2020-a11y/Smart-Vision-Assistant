@@ -423,6 +423,12 @@ class MainActivity : Activity() {
             addSection("الاتجاهات والبطاقات")
             addCard("الاتجاهات والقبلة", false) { openCompass() }
             addCard("قراءة البطاقات: بنك وعضوية والرقم القومي", false) { openCards() }
+            addSection("الألوان والقراءة والأماكن")
+            addCard("الألوان: يقولك لون أي حاجة", false) { openTool(ColorsActivity::class.java) }
+            addCard("مطابقة الملابس: قطعتين ينفعوا مع بعض ولا لأ", false) { openTool(OutfitActivity::class.java) }
+            addCard("قارئ العدادات: كهرباء ومياه وغاز", false) { openTool(MeterActivity::class.java) }
+            addCard("الخط اليدوي: يقرا ورقة مكتوبة بإيد", false) { openTool(HandwritingActivity::class.java) }
+            addCard("الأماكن القريبة: صيدلية ومستشفى وسوبر ماركت", false) { openTool(NearbyActivity::class.java) }
             addSection("الفيديو")
             addCard("وصف فيديو من الجهاز", false) { openVideo("pick") }
             addCard("وصف أو تلخيص رابط يوتيوب", false) { openVideo("link") }
@@ -578,6 +584,10 @@ class MainActivity : Activity() {
     // قراءة البطاقات: بطاقات البنك من غير إنترنت، والرقم القومي يحتاج مفتاح Gemini (بيتنبّه جوه الشاشة)
     private fun openCards() {
         startActivity(Intent(this, CardActivity::class.java))
+    }
+
+    private fun openTool(c: Class<*>) {
+        startActivity(Intent(this, c))
     }
 
     private fun openRadio(section: String) {

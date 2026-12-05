@@ -355,6 +355,7 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
             recent.clear()
         }
         if (cameraWanted && permOk && surfaceReady) openCamera()
+        updateLightListener()
     }
 
     // لو اتفتحت الشاشة تاني من الإعدادات المتقدمة بطلب إعادة تنزيل النموذج
@@ -379,6 +380,8 @@ class CurrencyActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
+        // حساس النور لازم يتقفل مع الكاميرا، وإلا يفضل شغال في الخلفية ويصحّي التطبيق على الفاضي
+        unregisterLight()
         releaseCamera()
         super.onPause()
     }

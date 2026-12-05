@@ -105,11 +105,13 @@ class CompassActivity : Activity(), SensorEventListener {
     private var lastGuideAt = 0L
     private var lastFacingBeepAt = 0L
 
+    // نغمة واحدة نعيد استخدامها بدل ما نعمل ToneGenerator جديد كل مرة
+    private var tone: ToneGenerator? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
         Speaker.init(this)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         rotSensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         magSensor = sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
@@ -140,6 +142,7 @@ class CompassActivity : Activity(), SensorEventListener {
 
         val again = addButton(content, "قول تاني", 22f) { sayAgain() }
         lockBtn = addButton(content, "ثبّت القبلة", 20f) { toggleLock() }
+        setLockLabel(false)
         addButton(content, "رجوع", 16f) { finish() }
         again.contentDescription = "قول تاني: الاتجاه الحالي والقبلة"
 
@@ -168,7 +171,10 @@ class CompassActivity : Activity(), SensorEventListener {
         stopLocation()
         locking = false
         facing = false
-        lockBtn.text = "ثبّت القبلة"
+        setLockLabel(false)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        try { tone?.release() } catch (e: Exception) { }
+        tone = null
         ui.removeCallbacksAndMessages(null)
         running = false
         Speaker.stop()
@@ -179,6 +185,8 @@ class CompassActivity : Activity(), SensorEventListener {
         destroyed = true
         stopSensors()
         stopLocation()
+        try { tone?.release() } catch (e: Exception) { }
+        tone = null
         ui.removeCallbacksAndMessages(null)
         Speaker.stop()
         super.onDestroy()
@@ -198,7 +206,8 @@ class CompassActivity : Activity(), SensorEventListener {
         startedAt = System.currentTimeMillis()
         s.registerListener(this, r, SensorManager.SENSOR_DELAY_UI)
         val m = magSensor
-        if (m != null) s.registerListener(this, m, SensorManager.SENSOR_DELAY_UI)
+        // حساس المغناطيسية مش محتاج سرعة عالية، الشغل كله على حساس الاتجاه
+        if (m != null) s.registerListener(this, m, SensorManager.SENSOR_DELAY_NORMAL)
         running = true
         ui.postDelayed({ tick() }, 300L)
     }
@@ -452,15 +461,23 @@ class CompassActivity : Activity(), SensorEventListener {
         } else if (locking) {
             lockTick(now)
         }
-        ui.postDelayed({ tick() }, 300L)
+        // المؤقت بيقف لوحده لما المقدمة تخلص ومفيش تثبيت شغال، عشان ما يفضلش شغال على الفاضي
+        if (!introDone || locking) ui.postDelayed({ tick() }, 300L)
     }
 
     // ---------------- ثبّت القبلة ----------------
+    // اسم الزر ووصفه الصوتي بيقولوا حالته، عشان قارئ الشاشة يقول الحالة لما تقف على الزر
+    private fun setLockLabel(on: Boolean) {
+        lockBtn.text = if (on) "إيقاف تثبيت القبلة" else "ثبّت القبلة"
+        lockBtn.contentDescription = if (on) "تثبيت القبلة شغال. اضغط لإيقافه" else "ثبّت القبلة: يفضل ينبهك لما تبقى قدام القبلة"
+    }
+
     private fun toggleLock() {
         if (locking) {
             locking = false
             facing = false
-            lockBtn.text = "ثبّت القبلة"
+            setLockLabel(false)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             speak("تم إيقاف تثبيت القبلة.")
             return
         }
@@ -472,15 +489,17 @@ class CompassActivity : Activity(), SensorEventListener {
         facing = false
         lastGuideAt = 0L
         lastFacingBeepAt = 0L
-        lockBtn.text = "إيقاف تثبيت القبلة"
+        setLockLabel(true)
+        // الشاشة تفضل صاحية طول ما التثبيت شغال بس، عشان ما تطفاش في نص الاستخدام
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ui.postDelayed({ tick() }, 300L)
         speak("تثبيت القبلة شغّال. لف ببطء، وهقولك لما تبقى قدامها.")
     }
 
     private fun beep() {
         try {
-            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+            val tg = tone ?: ToneGenerator(AudioManager.STREAM_MUSIC, 80).also { tone = it }
             tg.startTone(ToneGenerator.TONE_PROP_ACK, 150)
-            ui.postDelayed({ try { tg.release() } catch (e: Exception) { } }, 500L)
         } catch (e: Throwable) { }
     }
 
