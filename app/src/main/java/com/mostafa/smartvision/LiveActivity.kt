@@ -38,7 +38,7 @@ class LiveActivity : Activity() {
             "gemini-2.5-flash-native-audio-preview-12-2025"
         )
         const val HELP_TEXT = "تكلّم بصوتك والذكاء الاصطناعي بيرد عليك بالصوت فورًا، وتقدر تقاطعه في نص كلامه. " +
-                "زر ابدأ المحادثة في أسفل الشاشة، وتحته زر كتم الميكروفون، وتحته زر اسكت الرد، وتحته زر شوف اللي قدامي، وتحته زر أوصف ما أمامي للوصف المستمر، وتحتهم زر المزيد فيه الإعدادات ونص المحادثة. " +
+                "زر ابدأ المحادثة في أسفل الشاشة، وتحته زر كتم الميكروفون، وتحته زر اسكت الرد، وتحته زر شوف اللي قدامي، وتحته زر أوصف ما أمامي للوصف المستمر، وتحتهم زر المزيد فيه نص المحادثة وشرح الشاشة. وإعدادات المحادثة (اللغة والصوت والنموذج ووقف الميكروفون) في الإعدادات الرئيسية. " +
                 "الأفضل تلبس سماعة عشان الصدى."
         val VOICES = listOf("Kore", "Puck", "Zephyr", "Aoede", "Charon", "Fenrir", "Leda", "Orus")
         private const val REQ_MIC = 77
@@ -112,7 +112,7 @@ class LiveActivity : Activity() {
         btnWatch = page.pinnedButton("أوصف ما أمامي: متوقف") { onWatchPressed() }
         btnWatch.contentDescription = "أوصف ما أمامي. زر تشغيل وإيقاف. بيشغّل الكاميرا وتفضل توصفلك اللي قدامك. حالته دلوقتي متوقف."
         btnSee.contentDescription = "شوف اللي قدامي. بيصوّر صورة واحدة ويقولك إيه اللي قدامك. المحادثة لازم تكون شغالة."
-        btnMore = page.bottomButton("المزيد: الإعدادات ونص المحادثة وشرح الشاشة") { onMorePressed() }
+        btnMore = page.bottomButton("المزيد: نص المحادثة وشرح الشاشة") { onMorePressed() }
         page.bottomButton("رجوع") {
             if (wantRunning) stopAll("", LiveAudio.TONE_STOP)
             finish()
@@ -144,10 +144,9 @@ class LiveActivity : Activity() {
     }
 
     private fun onMorePressed() {
-        Ui.choose(this, "المزيد", listOf("الإعدادات", "نص المحادثة", "شرح الشاشة")) { i ->
+        Ui.choose(this, "المزيد", listOf("نص المحادثة", "شرح الشاشة")) { i ->
             when (i) {
-                0 -> showSettings()
-                1 -> showTranscript()
+                0 -> showTranscript()
                 else -> Ui.message(this, "شرح الشاشة", HELP_TEXT)
             }
         }
@@ -164,44 +163,6 @@ class LiveActivity : Activity() {
             .setPositiveButton("نسخ") { _, _ -> Ui.copy(this, lines.joinToString("\n\n")) }
             .setNegativeButton("إغلاق", null)
             .show()
-    }
-
-    private fun showSettings() {
-        val ar = prefs.getString("lang", "ar") == "ar"
-        val m = prefs.getString("model", "auto") ?: "auto"
-        val items = listOf(
-            "وقف الميكروفون وقت كلام الذكاء الاصطناعي: " + (if (halfOn) "شغال" else "متوقف"),
-            "اللغة: " + (if (ar) "عربي مصري" else "English"),
-            "الصوت: " + (prefs.getString("voice", "Kore") ?: "Kore"),
-            "النموذج: " + (if (m == "auto" || !MODELS.contains(m)) "تلقائي" else m)
-        )
-        Ui.choose(this, "الإعدادات", items) { i ->
-            when (i) {
-                0 -> {
-                    halfOn = !halfOn
-                    prefs.edit().putInt("half", if (halfOn) 1 else 0).apply()
-                    audio?.halfDuplex = halfOn
-                    Ui.toast(this, "وقف الميكروفون وقت كلام الذكاء الاصطناعي: " + (if (halfOn) "شغال" else "متوقف"))
-                }
-                1 -> {
-                    prefs.edit().putString("lang", if (ar) "en" else "ar").apply()
-                    Ui.toast(this, "اللغة: " + (if (ar) "English" else "عربي مصري") + ". هتشتغل في المحادثة الجاية")
-                }
-                2 -> Ui.choose(this, "اختار الصوت", VOICES) { v ->
-                    prefs.edit().putString("voice", VOICES[v]).apply()
-                    Ui.toast(this, "الصوت: " + VOICES[v] + ". هيشتغل في المحادثة الجاية")
-                }
-                else -> {
-                    val ms = ArrayList<String>()
-                    ms.add("تلقائي (الأحدث ثم الأقدم)")
-                    ms.addAll(MODELS)
-                    Ui.choose(this, "اختار النموذج", ms) { v ->
-                        prefs.edit().putString("model", if (v == 0) "auto" else MODELS[v - 1]).apply()
-                        Ui.toast(this, "تم اختيار النموذج. هيشتغل في المحادثة الجاية")
-                    }
-                }
-            }
-        }
     }
 
     private fun langOk(model: String): Boolean {
@@ -568,7 +529,7 @@ class LiveActivity : Activity() {
         stopRadioIfRunning()
         val a = LiveAudio(this)
         val hv = prefs.getInt("half", -1)
-        if (hv == -1) halfOn = !a.headsetConnected()
+        halfOn = if (hv == -1) !a.headsetConnected() else hv == 1
         a.halfDuplex = halfOn
         val err = a.start(
             { pcm -> client?.sendAudio(pcm) },

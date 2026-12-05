@@ -135,7 +135,7 @@ class MainActivity : Activity() {
         page = Page(this, "المساعد البصري الذكي")
         // زر القائمة في أول الشاشة (الإعدادات وقراءة الأخبار): زر عادي بيوصله قارئ الشاشة أول حاجة، من غير سحب من حافة الشاشة
         val menuBtn = Button(this)
-        menuBtn.text = "القائمة: الإعدادات وقراءة الأخبار"
+        menuBtn.text = "القائمة: قراءة الأخبار والإعدادات"
         menuBtn.textSize = 16f
         menuBtn.isAllCaps = false
         styleCard(menuBtn, "#E3F2FD", "#90CAF9", "#0D47A1", 52)
@@ -516,8 +516,8 @@ class MainActivity : Activity() {
     private fun showMainMenu() {
         val country = NewsData.NAMES[NewsData.activeCountry(this)] ?: ""
         showMenu("القائمة", "", listOf(
-            mi("الإعدادات: العامة والعملات وتحويل النص إلى صوت والأخبار والمتقدمة") { startActivity(Intent(this, SettingsActivity::class.java)) },
-            mi("قراءة الأخبار (" + country + "): الأقسام والإعدادات والمساعدة") { showNewsMenu() }
+            mi("قراءة الأخبار (" + country + "): الأقسام والإعدادات والمساعدة") { showNewsMenu() },
+            mi("الإعدادات: العامة والعملات وتحويل النص إلى صوت والأخبار والمحادثة الحية والمتقدمة") { startActivity(Intent(this, SettingsActivity::class.java)) }
         ))
     }
 
