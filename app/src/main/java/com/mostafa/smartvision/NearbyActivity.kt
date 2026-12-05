@@ -19,19 +19,19 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Button
 import android.widget.TextView
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
 // ================== الأماكن القريبة ==================
-// بياخد قراءة موقع واحدة بس، وبيسأل خريطة الشوارع المفتوحة (OpenStreetMap عن طريق Overpass)
-// عن أقرب حاجة من نوع معيّن، ويقول اسمها والمسافة بالمتر، ولو البوصلة شغالة يقول على يمينك ولا شمالك.
-// المصدر مجاني ومن غير أي مفتاح. مفيش تتبع مستمر للموقع.
+// قراءة موقع واحدة بس، وبعدها سؤال لخريطة الشوارع المفتوحة (OpenStreetMap عن طريق Overpass).
+// المصدر مجاني ومن غير مفتاح. بنجرّب أكتر من سيرفر، وبنصغّر نصف القطر لو السيرفرات كلها ما ردتش،
+// وكل محاولة ليها وقت محدود، والمحاولات كلها بتتلغي أول ما نسيب الشاشة.
 class NearbyActivity : Activity(), SensorEventListener {
     private val ui = Handler(Looper.getMainLooper())
     private val ownerTag = "near" + System.identityHashCode(this)
     private var destroyed = false
     private var working = false
+    private var token = 0
     private var pendingCat: Cat? = null
     private val reqLoc = 72
 
@@ -53,6 +53,20 @@ class NearbyActivity : Activity(), SensorEventListener {
 
     private class Cat(val label: String, val filter: String, val spoken: String)
 
+    private class Place(val name: String, val lat: Double, val lon: Double, val dist: Int, val bearing: Double)
+
+    // السيرفرات اللي بتتكلم: التجربة الحقيقية بتقول الأول والثاني بيردوا في حوالي ثانية،
+    // والسيرفر الرسمي بيتأخر من ٢٨ لـ ٤٨ ثانية، فبنحطه آخر واحد.
+    private val instances = listOf(
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass-api.de/api/interpreter"
+    )
+    // لو محدش رد، بنصغّر نصف القطر: الطلب الأصغر أسرع وأخف على السيرفر
+    private val radii = intArrayOf(2000, 1000, 500)
+    private val perTryMs = 15000
+    private val budgetMs = 55000L
+
     private val cats = listOf(
         Cat("صيدلية", "[\"amenity\"=\"pharmacy\"]", "صيدلية"),
         Cat("مستشفى", "[\"amenity\"=\"hospital\"]", "مستشفى"),
@@ -67,7 +81,6 @@ class NearbyActivity : Activity(), SensorEventListener {
         Speaker.init(this)
         val p = Page(this, "الأماكن القريبة")
         status = p.text("اختار نوع المكان اللي بتدور عليه، وأنا أقولك أقرب واحد فين وعلى بعد كام متر.", 17f)
-        Ui.live(status)
         p.section("اختار النوع")
         for (c in cats) {
             p.button(c.label) { start(c) }
@@ -80,24 +93,27 @@ class NearbyActivity : Activity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
-        // البوصلة بتشتغل بس وقت الحاجة، وبتتقفل لوحدها بعد ثواني
         startHeading()
     }
 
     override fun onPause() {
+        // بنلغي أي طلب شغال، وأي نتيجة توصل بعد كده بتتطنّش
+        token++
+        working = false
+        Http.cancelOwner(ownerTag)
         stopHeading()
         stopLocation()
-        Speaker.stop()
         ui.removeCallbacksAndMessages(null)
-        working = false
+        Speaker.stop()
         super.onPause()
     }
 
     override fun onDestroy() {
         destroyed = true
+        token++
+        Http.cancelOwner(ownerTag)
         stopHeading()
         stopLocation()
-        Http.cancelOwner(ownerTag)
         ui.removeCallbacksAndMessages(null)
         Speaker.stop()
         super.onDestroy()
@@ -164,12 +180,12 @@ class NearbyActivity : Activity(), SensorEventListener {
             return
         }
         if (!Net.isOnline()) {
-            say("محتاج إنترنت عشان أدور على الأماكن القريبة.")
+            say("مفيش إنترنت دلوقتي. البحث عن الأماكن القريبة محتاج إنترنت.")
             return
         }
         val m = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         if (m == null) {
-            say("ماقدرتش أوصل لخدمة الموقع في الهاتف.")
+            say("خدمة الموقع مش متاحة في الهاتف ده.")
             return
         }
         lm = m
@@ -199,25 +215,30 @@ class NearbyActivity : Activity(), SensorEventListener {
             override fun onProviderDisabled(provider: String) {}
         }
         singleListener = ls
+        var asked = false
         try {
             @Suppress("DEPRECATION")
             m.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, ls, Looper.getMainLooper())
-        } catch (e: Exception) {
+            asked = true
+        } catch (e: Exception) { }
+        if (!asked) {
             try {
                 @Suppress("DEPRECATION")
                 m.requestSingleUpdate(LocationManager.GPS_PROVIDER, ls, Looper.getMainLooper())
-            } catch (e2: Exception) {
-                stopLocation()
-                working = false
-                say("ماقدرتش أطلب موقعك. اتأكد إن الموقع شغال في الهاتف.")
-                return
-            }
+                asked = true
+            } catch (e: Exception) { }
+        }
+        if (!asked) {
+            stopLocation()
+            working = false
+            say("ماقدرتش أطلب موقعك. اتأكد إن الموقع شغال في الهاتف، وجرّب تاني.")
+            return
         }
         val to = Runnable {
             if (working && !destroyed && singleListener != null) {
                 stopLocation()
                 working = false
-                say("ماقدرتش ألاقي موقعك دلوقتي. جرّب في مكان مفتوح أو شغّل الإنترنت وجرّب تاني.")
+                say("مش لاقي موقعك دلوقتي. اتأكد إن الموقع شغال في الهاتف، وجرّب في مكان مفتوح.")
             }
         }
         locTimeout = to
@@ -246,103 +267,125 @@ class NearbyActivity : Activity(), SensorEventListener {
     }
 
     // ---------------- البحث ----------------
+    private fun query(radius: Int, lat: Double, lon: Double, cat: Cat): String {
+        return "[out:json][timeout:25];nwr" + cat.filter + "(around:" + radius + "," + lat + "," + lon + ");out tags center 40;"
+    }
+
     private fun search(cat: Cat, lat: Double, lon: Double) {
         working = true
-        status.text = "بدور على أقرب " + cat.spoken + "."
-        val q = "[out:json][timeout:25];nwr" + cat.filter + "(around:2000," + lat + "," + lon + ");out center 40;"
-        val url = try {
-            "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8")
-        } catch (e: Exception) {
-            working = false
-            say("حصلت مشكلة في تجهيز البحث. جرّب تاني.")
-            return
-        }
-        Http.thread(ownerTag) {
-            val headers = HashMap<String, String>()
-            headers["User-Agent"] = "SmartVisionAssistant/1.0 (Android; accessibility app)"
-            val res = Http.get(url, headers, 20000)
-            var out: String? = null
-            var name = ""
-            var dist = -1
-            var bearing = 0.0
-            var nla = 0.0
-            var nlo = 0.0
-            if (res.code < 200 || res.code > 299) {
-                out = "ماقدرتش أوصل لخريطة الأماكن دلوقتي. جرّب تاني بعد شوية."
-            } else {
-                try {
-                    val arr = JSONObject(res.body).optJSONArray("elements") ?: JSONArray()
-                    var best = Double.MAX_VALUE
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        var la = o.optDouble("lat", Double.NaN)
-                        var lo = o.optDouble("lon", Double.NaN)
-                        if (la.isNaN() || lo.isNaN()) {
-                            val c = o.optJSONObject("center")
-                            if (c != null) {
-                                la = c.optDouble("lat", Double.NaN)
-                                lo = c.optDouble("lon", Double.NaN)
-                            }
-                        }
-                        if (la.isNaN() || lo.isNaN()) continue
-                        val tags = o.optJSONObject("tags")
-                        var nm = ""
-                        if (tags != null) {
-                            nm = tags.optString("name:ar")
-                            if (nm.isEmpty()) nm = tags.optString("name")
-                        }
-                        val r = FloatArray(2)
-                        Location.distanceBetween(lat, lon, la, lo, r)
-                        val d = r[0].toDouble()
-                        if (d < best) {
-                            best = d
-                            dist = Math.round(d).toInt()
-                            bearing = r[1].toDouble()
-                            name = nm
-                            nla = la
-                            nlo = lo
-                        }
-                    }
-                } catch (e: Exception) {
-                    out = "ماقدرتش أفهم رد خريطة الأماكن. جرّب تاني."
-                }
-                if (out == null) {
-                    out = if (dist < 0) {
-                        "مفيش " + cat.spoken + " في حدود كيلومترين من مكانك. جرّب نوع تاني، أو جرّب في مكان تاني."
-                    } else {
-                        buildText(cat, name, dist, bearing)
-                    }
-                }
+        token++
+        val my = token
+        status.text = "بدور على أقرب " + cat.spoken + ". استنى شوية."
+        // لو الخريطة اتأخرت، بنقول مرة واحدة إننا لسه بنحاول
+        ui.postDelayed({
+            if (!destroyed && my == token && working) {
+                status.text = "الخريطة بترد ببطء. لسه بحاول."
+                Speaker.speak("الخريطة بطيئة شوية. لسه بحاول.")
             }
-            val txt = out ?: "ماقدرتش أدور على الأماكن دلوقتي. جرّب تاني."
-            val nm = name
-            val dl = dist
-            val pla = nla
-            val plo = nlo
-            runOnUiThread {
-                if (destroyed) return@runOnUiThread
-                working = false
-                lastText = txt
-                if (dl >= 0) {
-                    lastLat = pla
-                    lastLon = plo
-                    lastName = nm
-                    mapsBtn.visibility = android.view.View.VISIBLE
+        }, 9000L)
+        val headers = HashMap<String, String>()
+        headers["User-Agent"] = "SmartVisionAssistant/1.0 (Android; accessibility app)"
+        headers["Accept"] = "application/json"
+        Http.thread(ownerTag) {
+            val started = System.currentTimeMillis()
+            var found: Place? = null
+            var answered = false
+            var radiusUsed = radii[0]
+            var rIdx = 0
+            loop@ while (rIdx < radii.size) {
+                val radius = radii[rIdx]
+                var thisRadiusAnswered = false
+                for (inst in instances) {
+                    val left = budgetMs - (System.currentTimeMillis() - started)
+                    if (left < 4000L) break@loop
+                    val url = try {
+                        inst + "?data=" + URLEncoder.encode(query(radius, lat, lon, cat), "UTF-8")
+                    } catch (e: Exception) {
+                        continue
+                    }
+                    val wait = Math.min(left, perTryMs.toLong()).toInt()
+                    val res = Http.get(url, headers, wait)
+                    if (res.code < 200 || res.code > 299) continue
+                    val list = parse(res.body, lat, lon)
+                    if (list == null) continue
+                    thisRadiusAnswered = true
+                    answered = true
+                    radiusUsed = radius
+                    if (list.isNotEmpty()) {
+                        found = list[0]
+                        break@loop
+                    }
+                    break
                 }
-                say(txt)
+                if (thisRadiusAnswered) break
+                rIdx++
+            }
+            val p = found
+            val anyAnswer = answered
+            val radius = radiusUsed
+            runOnUiThread {
+                if (destroyed || my != token) return@runOnUiThread
+                working = false
+                if (p != null) {
+                    lastLat = p.lat
+                    lastLon = p.lon
+                    lastName = p.name
+                    mapsBtn.visibility = android.view.View.VISIBLE
+                    lastText = buildText(cat, p)
+                    say(lastText)
+                } else if (anyAnswer) {
+                    lastText = ""
+                    val within = if (radius >= 1000) "في حدود " + (radius / 1000) + " كيلومتر" else "في حدود " + radius + " متر"
+                    say("مفيش " + cat.spoken + " " + within + " من مكانك. جرّب نوع تاني، أو جرّب في مكان تاني.")
+                } else {
+                    say("خريطة الأماكن مش بترد دلوقتي. جرّب تاني بعد شوية.")
+                }
             }
         }
     }
 
-    private fun buildText(cat: Cat, name: String, dist: Int, bearing: Double): String {
+    private fun parse(body: String, lat: Double, lon: Double): List<Place>? {
+        try {
+            val arr = JSONObject(body).optJSONArray("elements") ?: return null
+            val out = ArrayList<Place>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                var la = o.optDouble("lat", Double.NaN)
+                var lo = o.optDouble("lon", Double.NaN)
+                if (la.isNaN() || lo.isNaN()) {
+                    val c = o.optJSONObject("center")
+                    if (c != null) {
+                        la = c.optDouble("lat", Double.NaN)
+                        lo = c.optDouble("lon", Double.NaN)
+                    }
+                }
+                if (la.isNaN() || lo.isNaN()) continue
+                val tags = o.optJSONObject("tags")
+                var nm = ""
+                if (tags != null) {
+                    nm = tags.optString("name:ar")
+                    if (nm.isEmpty()) nm = tags.optString("name")
+                }
+                val r = FloatArray(2)
+                Location.distanceBetween(lat, lon, la, lo, r)
+                out.add(Place(nm, la, lo, Math.round(r[0]).toInt(), r[1].toDouble()))
+            }
+            out.sortWith(Comparator { a, b -> a.dist.compareTo(b.dist) })
+            return out
+        } catch (e: Exception) {
+            return null
+        }
+    }
+
+    private fun buildText(cat: Cat, p: Place): String {
         val sb = StringBuilder()
         sb.append("أقرب " + cat.spoken)
-        if (name.isNotEmpty()) sb.append(" اسمها " + name)
-        sb.append("، على بعد " + distText(dist))
-        val side = sideText(bearing)
+        if (p.name.isNotEmpty()) sb.append(" اسمها " + p.name)
+        sb.append("، على بعد " + distText(p.dist))
+        val side = sideText(p.bearing)
         if (side.isNotEmpty()) sb.append("، و" + side)
         sb.append(".")
-        if (name.isEmpty()) sb.append(" الاسم مش مكتوب على الخريطة.")
+        if (p.name.isEmpty()) sb.append(" الاسم مش مكتوب على الخريطة.")
         return sb.toString()
     }
 
