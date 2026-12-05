@@ -420,6 +420,9 @@ class MainActivity : Activity() {
             addCard(toolLabel("ocr"), true) { launch("ocr", "") }
             addCard(toolLabel("color"), true) { launch("color", "") }
             addCard("الدردشة مع صورة (اسأل عن صورة)", true) { launch("chat", "") }
+            addSection("الاتجاهات والبطاقات")
+            addCard("الاتجاهات والقبلة", false) { openCompass() }
+            addCard("قراءة البطاقات: بنك وعضوية والرقم القومي", false) { openCards() }
             addSection("الفيديو")
             addCard("وصف فيديو من الجهاز", false) { openVideo("pick") }
             addCard("وصف أو تلخيص رابط يوتيوب", false) { openVideo("link") }
@@ -565,6 +568,16 @@ class MainActivity : Activity() {
     // قارئ الباركود بيشتغل بدون إنترنت ومن غير مفتاح
     private fun openBarcode() {
         startActivity(Intent(this, BarcodeActivity::class.java))
+    }
+
+    // البوصلة والقبلة: من غير مفتاح
+    private fun openCompass() {
+        startActivity(Intent(this, CompassActivity::class.java))
+    }
+
+    // قراءة البطاقات: بطاقات البنك من غير إنترنت، والرقم القومي يحتاج مفتاح Gemini (بيتنبّه جوه الشاشة)
+    private fun openCards() {
+        startActivity(Intent(this, CardActivity::class.java))
     }
 
     private fun openRadio(section: String) {
