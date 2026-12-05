@@ -59,4 +59,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // قارئ الباركود: نموذج ML Kit مدمج في التطبيق فيشتغل بدون إنترنت (مجاني، بدون مفتاح)
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // قراءة بطاقات البنك والعضوية: التعرف على النص اللاتيني على الجهاز نفسه (النموذج مدمج، بدون إنترنت)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
