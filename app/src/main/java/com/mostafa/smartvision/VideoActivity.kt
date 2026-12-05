@@ -15,7 +15,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
-// وصف وتلخيص الفيديو بالذكاء الاصطناعي: فيديو من الجهاز أو رابط يوتيوب
+// وصف وتلخيص وكتابة نص الفيديو بالذكاء الاصطناعي: فيديو من الجهاز، أو فيديو مُشارَك من تطبيق تاني، أو رابط يوتيوب
 class VideoActivity : Activity() {
     // علامة هذه الشاشة: إلغاء طلباتها لا يقطع طلبات شاشة أخرى
     private val ownerTag = "vid" + System.identityHashCode(this)
@@ -31,6 +31,7 @@ class VideoActivity : Activity() {
     private lateinit var linkBox: EditText
     private lateinit var btnDetail: Button
     private lateinit var btnSummary: Button
+    private lateinit var btnTranscript: Button
     private lateinit var btnPick: Button
     private lateinit var btnCancel: Button
     private var job: VideoJob? = null
@@ -47,7 +48,7 @@ class VideoActivity : Activity() {
         val p = Page(this, "وصف الفيديو بالذكاء الاصطناعي")
 
         // منطقة المحتوى: الحالة، ثم النتيجة وأزرارها
-        status = p.text("اختار فيديو من الجهاز، أو الصق رابط فيديو يوتيوب، وبعدها اختار وصف تفصيلي أو ملخص سريع.", 17f)
+        status = p.text("اختار فيديو من الجهاز، أو شارك فيديو من أي تطبيق، أو الصق رابط فيديو يوتيوب، وبعدها اختار وصف تفصيلي أو ملخص سريع أو نص حرفي.", 17f)
         Ui.live(status)
         resultHead = p.section("النتيجة")
         result = p.text("", 18f)
@@ -74,12 +75,14 @@ class VideoActivity : Activity() {
         p.pinned.addView(row)
 
         val modes = LinearLayout(this)
-        modes.orientation = LinearLayout.HORIZONTAL
+        modes.orientation = LinearLayout.VERTICAL
         modes.layoutDirection = View.LAYOUT_DIRECTION_RTL
         btnDetail = mk("وصف تفصيلي للرابط") { startLink(VideoAi.MODE_DETAIL) }
         btnSummary = mk("ملخص سريع للرابط") { startLink(VideoAi.MODE_SUMMARY) }
-        modes.addView(btnDetail, LinearLayout.LayoutParams(0, -2, 1f))
-        modes.addView(btnSummary, LinearLayout.LayoutParams(0, -2, 1f))
+        btnTranscript = mk("نص حرفي للرابط") { startLink(VideoAi.MODE_TRANSCRIPT) }
+        modes.addView(btnDetail, LinearLayout.LayoutParams(-1, -2))
+        modes.addView(btnSummary, LinearLayout.LayoutParams(-1, -2))
+        modes.addView(btnTranscript, LinearLayout.LayoutParams(-1, -2))
         p.pinned.addView(modes)
 
         btnPick = p.pinnedButton("اختيار فيديو من الجهاز") { pickVideo() }
@@ -99,11 +102,47 @@ class VideoActivity : Activity() {
         }
     }
 
-    // رابط جاي من زر "مشاركة" في تطبيق يوتيوب (أو أي تطبيق تاني): نملّي الحقل ونسأل على نوع الوصف مباشرة
+    // الفيديو المُشارَك: ملف جاي من تطبيق تاني (EXTRA_STREAM)، وده بنرفعه مباشرة من غير ما نحفظ منه نسخة على الجهاز
+    private fun sharedStream(i: Intent): Uri? {
+        var u: Uri? = null
+        try {
+            @Suppress("DEPRECATION")
+            u = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        } catch (e: Exception) { }
+        if (u == null) {
+            try {
+                val cd = i.clipData
+                if (cd != null && cd.itemCount > 0) u = cd.getItemAt(0).uri
+            } catch (e: Exception) { }
+        }
+        return u
+    }
+
+    // اختيار نوع النتيجة: وصف تفصيلي، أو ملخص سريع، أو نص حرفي
+    private fun chooseMode(title: String, onMode: (Int) -> Unit) {
+        Ui.choose(this, title, listOf("وصف تفصيلي", "ملخص سريع", "نص حرفي")) { n ->
+            onMode(if (n == 1) VideoAi.MODE_SUMMARY else if (n == 2) VideoAi.MODE_TRANSCRIPT else VideoAi.MODE_DETAIL)
+        }
+    }
+
+    // مشاركة من تطبيق تاني: فيديو (ملف) أو رابط يوتيوب. أي رابط تاني بنقول بوضوح إنه مش مدعوم
     private fun handleShared(i: Intent) {
+        val stream = sharedStream(i)
+        if (stream != null) {
+            val type = (i.type ?: "")
+            if (type.startsWith("video/") || type.isEmpty() || type == "*/*") {
+                if (!needKey()) return
+                val name = nameOf(stream)
+                status.text = "وصلني فيديو من تطبيق تاني. اختار وصف تفصيلي أو ملخص سريع أو نص حرفي."
+                chooseMode("إزاي تحب أتعامل مع الفيديو المُشارَك؟") { mode ->
+                    begin(VideoAi.titleFor(mode, true), "تم استلام الفيديو " + name + ".") { j, prog -> VideoAi.describeFile(this, stream, mode, j, prog) }
+                }
+                return
+            }
+        }
         val t = (i.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: "").toString().trim()
         if (t.isEmpty()) {
-            status.text = "المشاركة وصلت فاضية. جرّب تشارك رابط فيديو يوتيوب تاني."
+            status.text = "المشاركة وصلت فاضية. جرّب تشارك الفيديو تاني، أو رابط فيديو يوتيوب."
             return
         }
         val url = VideoAi.parseYoutube(t)
@@ -111,15 +150,13 @@ class VideoActivity : Activity() {
             val m = VideoAi.badLinkMessage(t)
             linkBox.setText(t.take(500))
             status.text = m
-            Ui.message(this, "الرابط غير صالح", m)
+            Ui.message(this, "الرابط غير مدعوم", m)
             return
         }
         linkBox.setText(url)
         if (!needKey()) return
-        status.text = "وصلني رابط فيديو يوتيوب. اختار وصف تفصيلي أو ملخص سريع."
-        Ui.choose(this, "إزاي تحب أوصفلك فيديو يوتيوب؟", listOf("وصف تفصيلي", "ملخص سريع")) { n ->
-            startLink(if (n == 1) VideoAi.MODE_SUMMARY else VideoAi.MODE_DETAIL)
-        }
+        status.text = "وصلني رابط فيديو يوتيوب. اختار وصف تفصيلي أو ملخص سريع أو نص حرفي."
+        chooseMode("إزاي تحب أتعامل مع فيديو يوتيوب؟") { mode -> startLink(mode) }
     }
 
     private fun mk(label: String, action: () -> Unit): Button {
@@ -141,7 +178,7 @@ class VideoActivity : Activity() {
         linkBox.setText(t)
         linkBox.setSelection(linkBox.text.length)
         if (VideoAi.parseYoutube(t) != null) {
-            status.text = "تم لصق رابط يوتيوب صالح. اختار وصف تفصيلي أو ملخص سريع للرابط."
+            status.text = "تم لصق رابط يوتيوب صالح. اختار وصف تفصيلي أو ملخص سريع أو نص حرفي للرابط."
         } else {
             status.text = VideoAi.badLinkMessage(t)
         }
@@ -154,7 +191,7 @@ class VideoActivity : Activity() {
         }
         val raw = linkBox.text.toString().trim()
         if (raw.isEmpty()) {
-            status.text = "اكتب أو الصق رابط فيديو يوتيوب الأول، أو استخدم زر لصق."
+            status.text = "اكتب أو الصق رابط فيديو يوتيوب الأول، أو استخدم زر لصق. والتطبيق مش بيفتح روابط غير يوتيوب."
             return
         }
         val url = VideoAi.parseYoutube(raw)
@@ -191,8 +228,7 @@ class VideoActivity : Activity() {
         val d = data?.data
         if (requestCode == reqPick && resultCode == RESULT_OK && d != null) {
             val name = nameOf(d)
-            Ui.choose(this, "إزاي تحب أوصفلك الفيديو؟", listOf("وصف تفصيلي", "ملخص سريع")) { i ->
-                val mode = if (i == 1) VideoAi.MODE_SUMMARY else VideoAi.MODE_DETAIL
+            chooseMode("إزاي تحب أتعامل مع الفيديو؟") { mode ->
                 begin(VideoAi.titleFor(mode, true), "تم اختيار الفيديو " + name + ".") { j, prog -> VideoAi.describeFile(this, d, mode, j, prog) }
             }
         }
@@ -265,6 +301,7 @@ class VideoActivity : Activity() {
         btnCancel.visibility = if (b) View.VISIBLE else View.GONE
         btnDetail.isEnabled = !b
         btnSummary.isEnabled = !b
+        btnTranscript.isEnabled = !b
         btnPick.isEnabled = !b
     }
 
@@ -338,7 +375,7 @@ class VideoActivity : Activity() {
         if (text.isBlank()) {
             // لو حفظ السجل شغّال، ندوّر في السجل على آخر وصف فيديو
             for (h in History.list()) {
-                if (h.title.startsWith("وصف تفصيلي لفيديو") || h.title.startsWith("ملخص سريع لفيديو")) {
+                if (h.title.startsWith("وصف تفصيلي لفيديو") || h.title.startsWith("ملخص سريع لفيديو") || h.title.startsWith("نص حرفي لفيديو")) {
                     title = h.title
                     text = h.text
                     break

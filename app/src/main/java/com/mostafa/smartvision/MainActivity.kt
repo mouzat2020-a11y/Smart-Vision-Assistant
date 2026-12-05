@@ -416,6 +416,7 @@ class MainActivity : Activity() {
             addCard("وصف صورة من المعرض", true) { launch("describe", "gallery") }
             addCard("وصف المشهد بالكاميرا", true) { launch("describe", "camera") }
             addCard(toolLabel("currency"), true) { launch("currency", "") }
+            addCard("قارئ الباركود: رقم المنتج واسمه", true) { openBarcode() }
             addCard(toolLabel("ocr"), true) { launch("ocr", "") }
             addCard(toolLabel("color"), true) { launch("color", "") }
             addCard("الدردشة مع صورة (اسأل عن صورة)", true) { launch("chat", "") }
@@ -559,6 +560,11 @@ class MainActivity : Activity() {
             return
         }
         startActivity(Intent(this, VideoActivity::class.java).putExtra("action", action))
+    }
+
+    // قارئ الباركود بيشتغل بدون إنترنت ومن غير مفتاح
+    private fun openBarcode() {
+        startActivity(Intent(this, BarcodeActivity::class.java))
     }
 
     private fun openRadio(section: String) {

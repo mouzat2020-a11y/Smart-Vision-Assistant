@@ -36,6 +36,7 @@ class VideoJob(val ownerTag: String) {
 object VideoAi {
     const val MODE_DETAIL = 0
     const val MODE_SUMMARY = 1
+    const val MODE_TRANSCRIPT = 2
     const val MAX_BYTES = 500L * 1024L * 1024L
     private const val BASE = "https://generativelanguage.googleapis.com"
     private const val CANCELLED = "تم إلغاء العملية."
@@ -57,13 +58,23 @@ object VideoAi {
         "لو الفيديو كلام فلخّص مضمون الكلام لا شكل المشهد. " +
         "لو في جزء غير واضح فقل ذلك ولا تخمّن."
 
+    // نص حرفي: الكلام المسموع كما قيل بالضبط، بدون تلخيص ولا ترجمة ولا وصف مشاهد
+    private const val PROMPT_TRANSCRIPT = "أنت تكتب نصًا حرفيًا لكلام مسموع في فيديو لمستخدم مكفوف. " +
+        "اكتب كل الكلام المنطوق في الفيديو كما قيل بالضبط وبالترتيب، وبنفس لغة المتكلم ولهجته، بدون ترجمة وبدون تلخيص وبدون تصحيح أو تحسين للكلام وبدون إضافة كلمات لم تُقل. " +
+        "لا تصف الصورة ولا المشاهد ولا الموسيقى. " +
+        "لو في أكثر من متحدث فابدأ كلام كل متحدث في سطر جديد، واكتب قبله: المتحدث الأول، المتحدث الثاني، وهكذا، ثم نقطتين. ولو متحدث واحد فاكتب الكلام فقط بدون عنوان. " +
+        "لو في كلمة أو جزء غير واضح فاكتب بدلًا منه: غير واضح، ولا تخمّن. " +
+        "لو الكلام في الفيديو غناء فاكتب كلمات الأغنية كما تسمعها. " +
+        "لو لا يوجد أي كلام مسموع في الفيديو فاكتب جملة واحدة فقط: لا يوجد كلام مسموع في هذا الفيديو. " +
+        "بدون أي مقدمة أو تعليق قبل النص أو بعده."
+
     private fun promptFor(mode: Int): String {
-        val p = if (mode == MODE_SUMMARY) PROMPT_SUMMARY else PROMPT_DETAIL
+        val p = if (mode == MODE_TRANSCRIPT) PROMPT_TRANSCRIPT else if (mode == MODE_SUMMARY) PROMPT_SUMMARY else PROMPT_DETAIL
         return p + "\n\n" + PlainText.RULE
     }
 
     fun titleFor(mode: Int, fromDevice: Boolean): String {
-        val a = if (mode == MODE_SUMMARY) "ملخص سريع" else "وصف تفصيلي"
+        val a = if (mode == MODE_TRANSCRIPT) "نص حرفي" else if (mode == MODE_SUMMARY) "ملخص سريع" else "وصف تفصيلي"
         return a + (if (fromDevice) " لفيديو من الجهاز" else " لفيديو يوتيوب")
     }
 
@@ -100,7 +111,7 @@ object VideoAi {
         val s = raw.trim().lowercase()
         val others = listOf("facebook.com", "fb.watch", "fb.com", "tiktok.com", "instagram.com", "twitter.com", "x.com/", "vimeo.com", "dailymotion.com", "snapchat.com")
         for (o in others) {
-            if (s.contains(o)) return "الرابط ده مش يوتيوب. فيسبوك وتيك توك وإنستجرام لسه تحت التجربة ومش شغّالين في النسخة دي. تقدر تنزّل الفيديو وتختاره من الجهاز."
+            if (s.contains(o)) return "التطبيق مش بيفتح روابط غير روابط يوتيوب. الرابط ده من تطبيق تاني. احفظ الفيديو على الجهاز من التطبيق نفسه، وبعدين اختار وصف فيديو من الجهاز. ولو الفيديو وصلك كملف في تيليجرام أو المعرض، شاركه للتطبيق مباشرة من غير رابط."
         }
         if (s.contains("youtube.com") || s.contains("youtu.be")) {
             return "رابط يوتيوب ناقص أو غلط. لازم يكون رابط فيديو واحد كامل، مش قناة ولا قائمة تشغيل. انسخه كامل من زر المشاركة."
